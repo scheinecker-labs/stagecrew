@@ -6,6 +6,8 @@ work-issue:
   commit_format: conventional
   syntax_check: "tests/lint"
   smoke_test: "tests/run"
+  test_globs:
+    - "tests/**/*.test.sh"
   deploy_command: ""
   linter: ""
   docs_command: ""
