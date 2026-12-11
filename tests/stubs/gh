@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Usage: GH_STUB_DIR=<dir> gh <command>...
+# Serves <dir>/issue.json ({labels, comments}) and <dir>/prs.json (open PRs); `issue comment`
+# appends to issue.json, after first appending <dir>/before-comment.json when that file exists.
+# Every call is logged as one line in <dir>/calls.
+# Exit: 0 served; 1 unsupported command or missing fixture, named on stderr.
+set -euo pipefail
+dir=${GH_STUB_DIR:?GH_STUB_DIR is not set}
+issue=$dir/issue.json
+printf '%s\n' "$*" >>"$dir/calls"
+unsupported() { echo "stub gh: unsupported: $*" >&2; exit 1; }
+
+# Usage: option <name> <args>...; prints the value that follows --<name>.
+option() {
+  local name=$1
+  shift
+  while [ "$#" -gt 1 ]; do
+    [ "$1" = "--$name" ] && { printf '%s' "$2"; return; }
+    shift
+  done
+  return 1
+}
+
+case "${1:-} ${2:-}" in
+  "issue view")
+    [ -f "$issue" ] || unsupported "$* (no issue.json)"
+    jq --arg fields "$(option json "$@")" \
+      '($fields | split(",")) as $keep | with_entries(select(.key as $k | $keep | index($k)))' "$issue"
+    ;;
+  "issue comment")
+    [ -f "$issue" ] || unsupported "$* (no issue.json)"
+    if [ -f "$dir/before-comment.json" ]; then
+      jq --slurpfile extra "$dir/before-comment.json" '.comments += $extra[0]' "$issue" >"$issue.new"
+      mv -f "$issue.new" "$issue"
+      rm -f "$dir/before-comment.json"
+    fi
+    jq --arg body "$(option body "$@")" '.comments += [{body: $body}]' "$issue" >"$issue.new"
+    mv -f "$issue.new" "$issue"
+    ;;
+  "pr list")
+    [ -f "$dir/prs.json" ] || unsupported "$* (no prs.json)"
+    cat "$dir/prs.json"
+    ;;
+  *) unsupported "$*" ;;
+esac
