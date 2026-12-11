@@ -159,6 +159,9 @@ run "audit-line without effort" 3 "$audit_line" critic --model opus
 run "audit-line unknown model" 3 "$audit_line" critic --model gpt --effort high
 [[ $err == *"model not in the vocabulary: gpt"* ]] || fail "audit-line unknown model: stderr: $err"
 run "audit-line script for a dispatched stage" 3 "$audit_line" critic --model script --effort script
+run "audit-line script for a dispatched stage with its own script" 0 "$audit_line" tester --model script --effort script
+[ "$out" = "model: script, effort: script, stage: tester" ] || fail "audit-line own script: $out"
+run "audit-line half script for a dispatched stage" 3 "$audit_line" tester --model script --effort medium
 run "audit-line model for the scripted stage" 3 "$audit_line" closer --model opus --effort high
 run "audit-line unknown verdict" 3 "$audit_line" critic --model opus --effort high --verdict GO
 run "audit-line unknown stage" 3 "$audit_line" reviewer --model opus --effort high
