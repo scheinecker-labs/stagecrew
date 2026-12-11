@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Usage: tests/lint
+# Structural checks plus the gates in tests/gates; prints its own wall-clock time.
 # Exit: 0 clean, 1 findings.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+max_seconds=20
+microseconds() { local now=${EPOCHREALTIME:-$SECONDS.000000}; echo "${now/[.,]/}"; }
+start=$(microseconds)
 fail=0
 while IFS= read -r f; do
   bash -n "$f" || { echo "syntax: $f"; fail=1; }
@@ -15,4 +19,13 @@ while IFS= read -r f; do
   grep -q '^name:' "$f" || { echo "frontmatter name: $f"; fail=1; }
   grep -q '^description:' "$f" || { echo "frontmatter description: $f"; fail=1; }
 done < <(find skills -name SKILL.md 2>/dev/null)
+for gate in leak-scan english-only comment-ratio; do
+  tests/gates/"$gate" . || { echo "gate failed: $gate"; fail=1; }
+done
+elapsed=$(( $(microseconds) - start ))
+printf 'lint: %d.%02d s\n' $((elapsed / 1000000)) $((elapsed % 1000000 / 10000))
+if [ "$elapsed" -ge $((max_seconds * 1000000)) ]; then
+  echo "lint: exceeds $max_seconds s"
+  fail=1
+fi
 exit "$fail"
