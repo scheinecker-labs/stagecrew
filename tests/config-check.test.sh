@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Usage: tests/config-check.test.sh
+# Runs scripts/config-check on this repository and on stagecrew.json fixtures built at runtime.
+# Exit: 0 all passed, 1 a case failed.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+check_script=$root/scripts/config-check
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+failures=0
+
+fail() { echo "not ok: $*"; failures=$((failures + 1)); }
+
+# Usage: run <name> <want-exit> <command>...; leaves stdout in $out and stderr in $err.
+run() {
+  local name=$1 want=$2 rc=0
+  shift 2
+  "$@" >"$work/stdout" 2>"$work/stderr" || rc=$?
+  out=$(<"$work/stdout") err=$(<"$work/stderr")
+  [ "$rc" -eq "$want" ] || fail "$name: exit $rc, want $want; stdout: $out; stderr: $err"
+}
+
+# Usage: expect <name> <jq-filter> <want>; the filter on the last stdout must print <want> (compact).
+expect() {
+  local got
+  got=$(jq -c "$2" <<<"$out" 2>/dev/null) || got="not JSON: $out"
+  [ "$got" = "$3" ] || fail "$1: $2 is $got, want $3"
+}
+
+# Usage: fixture <name> <jq-filter>; writes the complete config edited by <jq-filter> as
+# <name>/stagecrew.json and prints the directory.
+fixture() {
+  local dir=$work/$1
+  mkdir -p "$dir"
+  jq "$2" <<<"$complete" >"$dir/stagecrew.json"
+  echo "$dir"
+}
+
+# Usage: bin_dir <name> <tool>...; prints a directory holding links to the named tools only.
+bin_dir() {
+  local dir=$work/$1 tool
+  shift
+  mkdir -p "$dir"
+  for tool in "$@"; do ln -s "$(command -v "$tool")" "$dir/$tool"; done
+  echo "$dir"
+}
+
+complete='{
+  "branch_pattern": "feature/<short>-<issue>",
+  "default_branch": "main",
+  "pr_base": "main",
+  "commit_format": "conventional",
+  "syntax_check": "make lint",
+  "smoke_test": "",
+  "commit_identity": {"name": "Example Author", "email": "12345+example@users.noreply.github.com"},
+  "models": {"validator": "haiku", "implementer": "opus", "tester": "sonnet", "critic": "fable"},
+  "efforts": {"critic": "max"},
+  "deploy_command": "make deploy"
+}'
+
+run "this repository" 0 "$check_script" "$root"
+expect "this repository: stages" .stages \
+  '{"validator":{"model":"sonnet","effort":"medium"},"implementer":{"model":"opus","effort":"high"},"tester":{"model":"sonnet","effort":"medium"},"critic":{"model":"opus","effort":"high"}}'
+expect "this repository: nothing missing" '[.missing, .invalid]' '[[],[]]'
+expect "this repository: identity" .standards.commit_identity.email '"269312923+domek-at@users.noreply.github.com"'
+
+dir=$(fixture complete .)
+run "complete" 0 "$check_script" "$dir"
+expect "complete: stages" .stages \
+  '{"validator":{"model":"haiku","effort":null},"implementer":{"model":"opus","effort":null},"tester":{"model":"sonnet","effort":null},"critic":{"model":"fable","effort":"max"}}'
+expect "complete: empty mandatory string is set" .standards.smoke_test '""'
+expect "complete: set optional field" .standards.deploy_command '"make deploy"'
+expect "complete: defaults" '.standards | [.linter, .docs_command, .hard_gates, .default_oos, .ac_templates, .revise_cap, .wallclock_min]' \
+  '["","",[],[],[],3,240]'
+
+dir=$(fixture two-missing 'del(.pr_base, .models.tester)')
+run "two mandatory fields missing" 2 "$check_script" "$dir"
+expect "two missing: both named" .missing '["pr_base","models.tester"]'
+expect "two missing: no standards" '[.standards, .stages, .invalid]' '[null,null,[]]'
+
+dir=$(fixture invalid-values '.models.critic = "gpt" | .efforts.critic = "extreme" | .revise_cap = 0 | .hard_gates = "one gate"')
+run "invalid values" 2 "$check_script" "$dir"
+expect "invalid values: every field named" '.invalid | map(.field)' '["models.critic","hard_gates","efforts.critic","revise_cap"]'
+expect "invalid values: expected vocabulary" '.invalid[0].problem' '"expected one of opus, sonnet, haiku, fable"'
+expect "invalid values: nothing missing" .missing '[]'
+
+dir=$(fixture unknown-key '.test_globs = ["tests/**/*.test.sh"] | .models.reviewer = "opus"')
+run "unknown key" 0 "$check_script" "$dir"
+expect "unknown key: not in the output" '[paths[] | select(. == "test_globs" or . == "reviewer")]' '[]'
+[[ $out != *test_globs* && $out != *reviewer* ]] || fail "unknown key: appears in the output: $out"
+
+mkdir "$work/invalid-json"
+printf '{"pr_base": "dev",\n' >"$work/invalid-json/stagecrew.json"
+run "invalid JSON" 2 "$check_script" "$work/invalid-json"
+expect "invalid JSON: invalid entry" '[.invalid[].field, .missing, .standards]' '["stagecrew.json",[],null]'
+expect "invalid JSON: problem" '.invalid[0].problem | startswith("not valid JSON: ")' true
+
+mkdir "$work/not-an-object"
+echo '["pr_base"]' >"$work/not-an-object/stagecrew.json"
+run "not an object" 2 "$check_script" "$work/not-an-object"
+expect "not an object: invalid entry" '.invalid' '[{"field":"stagecrew.json","problem":"expected one JSON object"}]'
+
+mkdir "$work/empty"
+run "no stagecrew.json" 3 "$check_script" "$work/empty"
+[ -z "$out" ] || fail "no stagecrew.json: stdout not empty: $out"
+[[ $err == *"no stagecrew.json"* ]] || fail "no stagecrew.json: stderr: $err"
+
+run "usage" 3 "$check_script"
+
+# The same PATH with and without jq: only jq decides between exit 0 and exit 3.
+bin=$(bin_dir bin-with-jq bash jq)
+run "jq on PATH" 0 env PATH="$bin" "$check_script" "$root"
+bin=$(bin_dir bin-without-jq bash)
+run "jq missing" 3 env PATH="$bin" "$check_script" "$root"
+[ -z "$out" ] || fail "jq missing: stdout not empty: $out"
+[[ $err == *"jq not found"* ]] || fail "jq missing: stderr: $err"
+
+[ "$failures" -eq 0 ] && echo "config-check: all passed"
+exit $((failures > 0))

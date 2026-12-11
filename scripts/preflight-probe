@@ -4,15 +4,12 @@
 # Exit: 0 ready; 2 a prerequisite is missing, named on stderr, tmp_dir null and no directory made;
 #   3 the temporary directory is unavailable, one line on stderr only.
 set -euo pipefail
-yaml_parser=ruby
-prerequisites=(bash git gh jq "$yaml_parser")
+prerequisites=(bash git gh jq)
 ok=ok
 
 status_of() {
   if ! command -v "$1" >/dev/null 2>&1; then echo missing
   elif [ "$1" = gh ] && ! gh auth status >/dev/null 2>&1; then echo "not logged in"
-  elif [ "$1" = "$yaml_parser" ] && ! "$yaml_parser" -e 'require "yaml"; require "json"' >/dev/null 2>&1; then
-    echo "yaml library missing"
   else echo "$ok"; fi
 }
 

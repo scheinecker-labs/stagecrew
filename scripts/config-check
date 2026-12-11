@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Usage: scripts/config-check <repo-path>
+# Prints {standards, stages, missing, invalid} for <repo-path>/stagecrew.json.
+# Exit: 0 complete; 2 STOP, every missing and every invalid field listed; 3 unavailable (usage, no
+#   stagecrew.json, jq missing), one line on stderr only.
+set -euo pipefail
+config_name=stagecrew.json
+unavailable() { echo "config-check: unavailable: $1" >&2; exit 3; }
+[ "$#" -eq 1 ] || unavailable "usage: config-check <repo-path>"
+case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
+fields=$here/../skills/work-issue/config-fields.json
+config=$1/$config_name
+command -v jq >/dev/null 2>&1 || unavailable "jq not found"
+[ -f "$config" ] || unavailable "no $config_name in $1"
+jq -e '(.fields | type) == "array"' "$fields" >/dev/null 2>&1 || unavailable "field schema unreadable: $fields"
+
+parse_error=''
+if ! documents=$(jq -c -s . <"$config" 2>&1); then
+  parse_error="not valid JSON: ${documents%%$'\n'*}"
+  documents='[]'
+elif ! jq -e 'length == 1 and (.[0] | type) == "object"' <<<"$documents" >/dev/null; then
+  parse_error="expected one JSON object"
+fi
+
+result=$(jq -n --argjson docs "$documents" --arg parse_error "$parse_error" --arg file "$config_name" \
+  --slurpfile schema "$fields" '
+  $schema[0] as $s
+  | ($docs[0] | if type == "object" then . else {} end) as $cfg
+  | def conforms($t):
+      if $t == "string" then type == "string"
+      elif $t == "string_list" then type == "array" and all(.[]; type == "string")
+      elif $t == "positive_integer" then type == "number" and . == floor and . > 0
+      else . as $v | any($s.vocabularies[$t][]; . == $v) end;
+    def expected($t):
+      if $s.vocabularies[$t] then "one of " + ($s.vocabularies[$t] | join(", "))
+      else {string: "a string", string_list: "a list of strings", positive_integer: "a positive integer"}[$t] end;
+    [ $s.fields[] | . as $f | {f: $f, v: (try ($cfg | getpath($f.name | split("."))) catch null)} ] as $entries
+  | (if $parse_error != "" then [] else [ $entries[] | select(.f.mandatory and .v == null) | .f.name ] end) as $missing
+  | [ (if $parse_error != "" then {field: $file, problem: $parse_error} else empty end),
+      ($entries[] | select(.v != null and (.f.type as $t | .v | conforms($t) | not))
+        | {field: .f.name, problem: ("expected " + expected(.f.type))}) ] as $invalid
+  | if ($missing + $invalid | length) > 0 then {standards: null, stages: null, missing: $missing, invalid: $invalid}
+    else
+      (reduce $entries[] as $e ({}; setpath($e.f.name | split("."); $e.v // $e.f.default))) as $std
+      | {standards: $std,
+         stages: ([ $s.stages[] | {key: ., value: {model: $std.models[.], effort: $std.efforts[.]}} ] | from_entries),
+         missing: [], invalid: []}
+    end') || unavailable "jq failed on $config_name"
+printf '%s\n' "$result"
+jq -e '.standards != null' <<<"$result" >/dev/null || exit 2

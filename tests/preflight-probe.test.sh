@@ -5,7 +5,6 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 probe=$root/scripts/preflight-probe
-yaml_parser=ruby
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failures=0
@@ -53,8 +52,8 @@ nothing_created() {
 }
 
 calls=$work/calls
-linked=(bash git jq "$yaml_parser" mktemp)
-all_ok='{"bash":"ok","git":"ok","gh":"ok","jq":"ok","ruby":"ok"}'
+linked=(bash git jq mktemp)
+all_ok='{"bash":"ok","git":"ok","gh":"ok","jq":"ok"}'
 
 bin=$(bin_dir bin-ready "${linked[@]}")
 stub "$bin" gh 0
@@ -65,7 +64,7 @@ tmp_dir=$(jq -r .tmp_dir <<<"$out" 2>/dev/null) || tmp_dir=''
 grep -qx 'gh auth status' "$calls" || fail "ready: gh login not checked: $(<"$calls")"
 
 : >"$calls"
-bin=$(bin_dir bin-no-mktemp bash git jq "$yaml_parser")
+bin=$(bin_dir bin-no-mktemp bash git jq)
 stub "$bin" gh 0
 stub "$bin" mktemp 1
 stub "$bin" mkdir 1
@@ -76,19 +75,13 @@ nothing_created "mktemp fails"
 grep -qx 'mktemp -d' "$calls" || fail "mktemp fails: mktemp -d not called: $(<"$calls")"
 ! grep -q '^mkdir' "$calls" || fail "mktemp fails: fell back to mkdir: $(<"$calls")"
 
-bin=$(bin_dir bin-no-jq bash git "$yaml_parser" mktemp)
+bin=$(bin_dir bin-no-jq bash git mktemp)
 stub "$bin" gh 0
 probe_with jq-missing 2 "$bin"
-expect "jq missing: tools" .tools '{"bash":"ok","git":"ok","gh":"ok","jq":"missing","ruby":"ok"}'
+expect "jq missing: tools" .tools '{"bash":"ok","git":"ok","gh":"ok","jq":"missing"}'
 expect "jq missing: no directory" .tmp_dir null
 [[ $err == *"prerequisite missing: jq (missing)"* ]] || fail "jq missing: stderr: $err"
 nothing_created "jq missing"
-
-bin=$(bin_dir bin-no-parser bash git jq mktemp)
-stub "$bin" gh 0
-probe_with parser-missing 2 "$bin"
-expect "parser missing: tools" ".tools.$yaml_parser" '"missing"'
-nothing_created "parser missing"
 
 bin=$(bin_dir bin-gh-logged-out "${linked[@]}")
 stub "$bin" gh 1
