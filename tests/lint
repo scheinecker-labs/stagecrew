@@ -5,6 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 max_seconds=20
+us_per_s=1000000
 microseconds() { local now=${EPOCHREALTIME:-$SECONDS.000000}; echo "${now/[.,]/}"; }
 start=$(microseconds)
 fail=0
@@ -23,8 +24,8 @@ for gate in leak-scan english-only comment-ratio; do
   tests/gates/"$gate" . || { echo "gate failed: $gate"; fail=1; }
 done
 elapsed=$(( $(microseconds) - start ))
-printf 'lint: %d.%02d s\n' $((elapsed / 1000000)) $((elapsed % 1000000 / 10000))
-if [ "$elapsed" -ge $((max_seconds * 1000000)) ]; then
+printf 'lint: %d.%02d s\n' $((elapsed / us_per_s)) $((elapsed % us_per_s * 100 / us_per_s))
+if [ "$elapsed" -ge $((max_seconds * us_per_s)) ]; then
   echo "lint: exceeds $max_seconds s"
   fail=1
 fi

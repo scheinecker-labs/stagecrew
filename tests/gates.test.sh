@@ -53,6 +53,7 @@ leak_samples=(
   "private-host|$(printf '%s.%s.%s' box tail0 ts.net)"
   "private-host|$(printf '%s.%s' db internal)"
   "private-host|$(printf '%s.%s' printer local)"
+  "private-host|Ask $(printf '%s.%s' printer local). Then print."
   "private-host|$(printf '%s.%s' nas lan)"
   "private-path|$(printf '/%s/alice/notes' home)"
   "private-path|$(printf '/%s/alice/notes' Users)"
@@ -62,9 +63,12 @@ leak_samples=(
   "foreign-reference|$(printf 'see %s%s' safe wright)"
   "foreign-reference|$(printf 'see %s%s' Mem Palace)"
   "foreign-reference|install the $plugin_word plugin"
-  "foreign-reference|clone owner/$plugin_word"
+  "foreign-reference|install $plugin_word-plugin"
   "foreign-reference|run /$plugin_word:audit"
   "foreign-reference|from $plugin_word@marketplace"
+  "foreign-reference|see github.com/owner/$plugin_word"
+  "foreign-reference|clone owner/$plugin_word.git"
+  "foreign-reference|fixed in owner/$plugin_word#12"
 )
 repo=$(new_repo leaks)
 for i in "${!leak_samples[@]}"; do put "$repo" "leak-$i.txt" "first line" "${leak_samples[$i]#*|}"; done
@@ -82,7 +86,12 @@ put "$repo" README.md \
   "Contact $(printf '%s@%s' 12345+someone users.noreply.github.com) or $(printf '%s@%s' noreply example.com)." \
   "Public addresses such as $(ip 8 8 8 8), $(ip 100 63 0 1) and $(ip 172 32 0 1) pass." \
   "A version like 1.10.0.1.2 and the path /usr/local/bin pass." \
-  "We understand the sound of a sinking ship."
+  "We understand the sound of a sinking ship." \
+  "Set the plugin $plugin_word in the manifest." \
+  "The \`$plugin_word\` key holds a list." \
+  "GET /api/$plugin_word returns them." \
+  "our principles/$plugin_word guide us" \
+  "Copy .claude/settings.local.json first; self.local_cache and host.local-name pass."
 check "leak-scan on clean" 0 "$gates/leak-scan" "$repo"
 check "english-only on clean" 0 "$gates/english-only" "$repo"
 
@@ -123,9 +132,12 @@ check "comment-ratio within the limit" 0 "$gates/comment-ratio" "$repo"
 has_line "comment-ratio shebang excluded" "scripts/other: 0.0% (0/3)"
 has_line "comment-ratio total" "total: 9.1% (1/11)"
 
+mkdir "$work/plain"
 for gate in leak-scan english-only comment-ratio; do
   check "$gate usage" 2 "$gates/$gate" "$work/clean" extra
-  check "$gate outside a repository" 2 "$gates/$gate" "$work/no-such-dir"
+  check "$gate on a missing directory" 2 "$gates/$gate" "$work/no-such-dir"
+  check "$gate outside a git work tree" 2 env GIT_CEILING_DIRECTORIES="$work" "$gates/$gate" "$work/plain"
+  has_line "$gate outside a git work tree" "usage: $gate [<repo-dir>]"
 done
 
 # tests/lint on a copy of this tree: clean first, then one red run per gate.
