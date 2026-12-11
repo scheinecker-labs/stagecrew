@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 # Usage: hooks/merge-gate-hook < <PreToolUse event JSON>
 # Denies a Bash call that runs `gh pr merge` or a `gh api` pull-request merge unless scripts/merge-gate
-#   passes for every PR the call merges.
+#   passes for every PR the call merges, and denies a call it cannot check.
 # Exit: 0 allowed; 2 denied, the reason on stderr.
 set -euo pipefail
+LC_ALL=C
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 gate=$here/../scripts/merge-gate
 merge_call='(^|[^[:alnum:]_.-])gh[[:space:]]+(pr[[:space:]]+merge|api)([[:space:]]|$)'
+graphql_merge='mergePullRequest|enablePullRequestAutoMerge'
+assignment='^[A-Za-z_][A-Za-z0-9_]*='
 sep=$'\x1f'
 reading_commands=' cat tee git gh grep head tail wc sort jq '
-work=''
+interpreters=' bash sh zsh dash ksh eval source . '
+script_runners=' python python3 node perl ruby ssh su '
+work='' ret=() ret_docs=()
 
 deny() { echo "stagecrew merge gate: $1" >&2; exit 2; }
 # Any other non-zero exit would let the call through, so it becomes a deny.
@@ -31,70 +36,171 @@ cmd=${cmd//$'\\\n'/}
 dir=$(jq -r '.cwd // empty' <<<"$input")
 # Quotes and backslashes are dropped first, so "gh" pr merge is still seen.
 grep -Eq "$merge_call" <<<"${cmd//[\"\'\\]/}" || exit 0
-dir=${dir:-$PWD}
+dir=${dir:-$PWD} dir_known=1
 
-flush() { [ "$have" -eq 0 ] || tokens+=("$cur"); cur='' have=0; }
+# The parser. parse <stop> [<quote>] reads $src from $pos up to the unquoted <stop> (')', '`', or ''
+# for the end) and sets ret to its words, unexpanded, with $sep between commands; the tokens of a
+# substitution follow its command. A heredoc body is skipped only when every command of its pipeline
+# reads it and its end line is found; ret_docs passes such bodies up to the enclosing pipeline.
+tokenize() { local src=$1 pos=0; parse '' "${2:-}"; }
+scan_text() { tokenize "$1"; later+=("${ret[@]}" "$sep"); }
+add_doc() { d_strip+=("$1") d_delim+=("$2") d_body+=("$3") d_state+=("$4") d_found+=("$5") d_quoted+=("$6") d_reads+=(''); }
 
-# Usage: tokenize <text>; appends the words of <text> to tokens without expanding anything, control
-# operators as $sep. A heredoc body is dropped only when a command of $reading_commands reads it, not
-# piped on, and its end line is found; otherwise its words are tokenized with the quotes removed.
-tokenize() {
-  local text=$1 i=0 j c cur='' have=0 quote='' start=${#tokens[@]} word reads strip delim doc line body found
-  local -a docs=()
-  while [ "$i" -lt "${#text}" ]; do
-    c=${text:i:1}
-    if [ -n "$quote" ]; then
-      if [ "$c" = "$quote" ]; then quote=''
-      elif [ "$quote" = '"' ] && [ "$c" = '\' ]; then i=$((i + 1)); cur+=${text:i:1}
-      else cur+=$c; fi
-    elif [ "${text:i:3}" = '<<<' ]; then
-      cur+='<<<' have=1 i=$((i + 2))
-    elif [ "${text:i:2}" = '<<' ]; then
-      flush
-      i=$((i + 2)) strip=0 delim='' word='' reads=0
-      [ "${text:i:1}" != - ] || { strip=1; i=$((i + 1)); }
-      while [[ ${text:i:1} == [[:blank:]] ]]; do i=$((i + 1)); done
-      while [ "$i" -lt "${#text}" ] && [[ ${text:i:1} != [[:space:]\;\&\|\(\)\<\>] ]]; do
-        [[ ${text:i:1} == [\"\'\\] ]] || delim+=${text:i:1}
-        i=$((i + 1))
-      done
-      i=$((i - 1))
-      for ((j = start; j < ${#tokens[@]}; j++)); do
-        [[ ${tokens[j]} =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || { word=${tokens[j]##*/}; break; }
-      done
-      [[ -z $word || -z $delim || $reading_commands != *" $word "* ]] || reads=1
-      docs+=("$reads$strip$delim")
-    else
-      case $c in
-        \'|\") quote=$c have=1 ;;
-        ' '|$'\t') flush ;;
-        '|') flush; tokens+=("$sep"); start=${#tokens[@]}; docs=("${docs[@]/#1/0}") ;;
-        ';'|'&'|'('|')'|'`') flush; tokens+=("$sep"); start=${#tokens[@]} ;;
-        $'\n')
-          flush; tokens+=("$sep")
-          for doc in "${docs[@]}"; do
-            reads=${doc:0:1} strip=${doc:1:1} delim=${doc:2} body='' found=0
-            while [ "$i" -lt "${#text}" ]; do
-              line=${text:i+1}
-              line=${line%%$'\n'*}
-              i=$((i + 1 + ${#line}))
-              while [ "$strip" -eq 1 ] && [[ $line == $'\t'* ]]; do line=${line#$'\t'}; done
-              [ "$line" != "$delim" ] || { found=1; break; }
-              body+=$line$'\n'
-            done
-            [ "$reads$found" = 11 ] || { tokenize "${body//[\"\'\\]/}"; tokens+=("$sep"); }
-          done
-          docs=() start=${#tokens[@]} ;;
-        \\) i=$((i + 1)); cur+=${text:i:1} have=1 ;;
-        *) cur+=$c have=1 ;;
-      esac
-    fi
-    i=$((i + 1))
-  done
-  flush
+flush() {
+  [ "$have" -eq 1 ] || return 0
+  if [ "$hs" -eq 1 ]; then add_doc 0 '' "$cur" 1 1 1; hs=0; else toks+=("$cur"); fi
+  case $cur in 'case') cases=$((cases + 1)) ;; 'esac') cases=$((cases - 1)) ;; esac
+  cur='' have=0
 }
-tokens=()
+
+# Usage: boundary <ends-pipeline> <piped>
+boundary() {
+  local p=$2
+  flush
+  hs=0
+  [ "${#toks[@]}" -gt "${cmds[-1]}" ] || [ "${piped[-1]}" -eq 0 ] || p=1
+  [ "$1" -eq 0 ] || [ "$depth" -gt 0 ] || decide
+  toks+=("$sep" "${later[@]}") later=()
+  cmds+=("${#toks[@]}") piped+=("$p")
+}
+
+decide() {
+  local n j word reads=$pipe_reads first=-1 d
+  local -a args
+  for ((n = cmd0; n < ${#cmds[@]}; n++)); do
+    word=''
+    for ((j = cmds[n]; j < ${#toks[@]}; j++)); do
+      [ "${toks[j]}" != "$sep" ] || break
+      [[ ${toks[j]} =~ $assignment ]] || { word=${toks[j]##*/}; break; }
+    done
+    [[ -z $word || $reading_commands == *" $word "* ]] && continue
+    reads=0
+    [ "$first" -ge 0 ] || [ "${piped[n]}" -eq 0 ] || first=$n
+  done
+  # A command that is not a reader and reads a pipe may run the words of the commands before it.
+  for ((n = cmd0; n < first; n++)); do
+    args=()
+    for ((j = cmds[n]; j < ${#toks[@]}; j++)); do [ "${toks[j]}" != "$sep" ] || break; args+=("${toks[j]}"); done
+    scan_text "${args[*]//[\"\'\\]/}"
+  done
+  for ((d = pipe_doc; d < ${#d_delim[@]}; d++)); do
+    d_reads[d]=$reads
+    [ "${d_state[d]}" -ne 1 ] || finish_doc "$d"
+  done
+  pipe_doc=${#d_delim[@]} cmd0=${#cmds[@]} pipe_reads=1
+}
+
+# An unquoted end word lets the shell expand substitutions in a skipped body, so those are scanned.
+finish_doc() {
+  d_state[$1]=2
+  if [ "${d_reads[$1]}${d_found[$1]}" != 11 ]; then scan_text "${d_body[$1]//[\"\'\\]/}"; return 0; fi
+  up_docs+=("${d_body[$1]}")
+  [ "${d_quoted[$1]}" -eq 1 ] || { tokenize "${d_body[$1]}" h; later+=("${ret[@]}" "$sep"); }
+}
+
+heredoc() {
+  local strip=0 delim='' quoted=0
+  flush
+  pos=$((pos + 2))
+  [ "${src:pos:1}" != - ] || strip=1 pos=$((pos + 1))
+  while [[ ${src:pos:1} == [[:blank:]] ]]; do pos=$((pos + 1)); done
+  while [ "$pos" -lt "${#src}" ] && [[ ${src:pos:1} != [[:space:]\;\&\|\(\)\<\>] ]]; do
+    if [[ ${src:pos:1} == [\"\'\\] ]]; then quoted=1; else delim+=${src:pos:1}; fi
+    pos=$((pos + 1))
+  done
+  pos=$((pos - 1))
+  add_doc "$strip" "$delim" '' 0 0 "$quoted"
+}
+
+newline() {
+  local d line body found
+  flush
+  [ "${#toks[@]}" -eq "${cmds[-1]}" ] && [ "${piped[-1]}" -eq 1 ] || boundary 1 0
+  for ((d = 0; d < ${#d_delim[@]}; d++)); do
+    [ "${d_state[d]}" -eq 0 ] || continue
+    body='' found=0
+    while [ "$pos" -lt "${#src}" ]; do
+      line=${src:pos+1}
+      line=${line%%$'\n'*}
+      pos=$((pos + 1 + ${#line}))
+      while [ "${d_strip[d]}" -eq 1 ] && [[ $line == $'\t'* ]]; do line=${line#$'\t'}; done
+      [ -z "${d_delim[d]}" ] || [ "$line" != "${d_delim[d]}" ] || { found=1; break; }
+      body+=$line$'\n'
+    done
+    d_body[d]=$body d_found[d]=$found d_state[d]=1
+    [ -z "${d_reads[d]}" ] || finish_doc "$d"
+  done
+}
+
+# Usage: sub <stop>; a substitution that starts at the next character.
+sub() {
+  local b
+  pos=$((pos + 1))
+  parse "$1"
+  later+=("${ret[@]}" "$sep")
+  for b in "${ret_docs[@]}"; do add_doc 0 '' "$b" 1 1 1; done
+  [ "$quote" = h ] || cur+='$()' have=1
+}
+
+parse() {
+  local stop=$1 quote=${2:-} c cur='' have=0 hs=0 depth=0 cases=0 pipe_reads=1 pipe_doc=0 cmd0=0
+  local -a toks=() later=() cmds=(0) piped=(0) up_docs=()
+  local -a d_strip=() d_delim=() d_body=() d_state=() d_found=() d_quoted=() d_reads=()
+  while [ "$pos" -lt "${#src}" ]; do
+    c=${src:pos:1}
+    case $quote$c in
+      "''" | '""' | "\$'") quote='' ;;
+      "'"?) cur+=$c ;;
+      '$\' | '"\' | 'h\') pos=$((pos + 1)); cur+=${src:pos:1} ;;
+      '"`' | 'h`') sub '`' ;;
+      '"$' | 'h$') if [ "${src:pos+1:1}" = '(' ]; then pos=$((pos + 1)); sub ')'; else cur+=$c; fi ;;
+      [\"\$h]?) cur+=$c ;;
+      *)
+        case $c in
+          \' | \") quote=$c have=1 ;;
+          '$')
+            case ${src:pos+1:1} in
+              \') quote=$ have=1 pos=$((pos + 1)) ;;
+              \") ;;
+              '(') pos=$((pos + 1)); sub ')' ;;
+              *) cur+=$c have=1 ;;
+            esac ;;
+          '`') [ "$stop" != '`' ] || break; sub '`' ;;
+          '<' | '>')
+            if [ "${src:pos+1:1}" = '(' ]; then
+              [ "$c" = '<' ] || pipe_reads=0
+              pos=$((pos + 1)); sub ')'
+            elif [ "${src:pos:3}" = '<<<' ]; then flush; hs=1 pos=$((pos + 2))
+            elif [ "${src:pos:2}" = '<<' ]; then heredoc
+            else cur+=$c have=1; fi ;;
+          '(') boundary 0 0; depth=$((depth + 1)) ;;
+          ')')
+            if [ "$depth" -gt 0 ]; then depth=$((depth - 1)); boundary 0 0
+            elif [ "$stop" = ')' ] && { flush; [ "$cases" -le 0 ]; }; then break
+            else boundary 1 0; fi ;;
+          '|')
+            if [ "${src:pos+1:1}" = '|' ]; then pos=$((pos + 1)); boundary 1 0
+            else [ "${src:pos+1:1}" != '&' ] || pos=$((pos + 1)); boundary 0 1; fi ;;
+          '&')
+            if [[ ${src:pos+1:1} == '>' ]] || { [ "$pos" -gt 0 ] && [[ ${src:pos-1:1} == [\<\>] ]]; }; then cur+=$c have=1
+            else [ "${src:pos+1:1}" != '&' ] || pos=$((pos + 1)); boundary 1 0; fi ;;
+          ';') boundary 1 0 ;;
+          ' ' | $'\t') flush ;;
+          $'\n') newline ;;
+          \\) pos=$((pos + 1)); cur+=${src:pos:1} have=1 ;;
+          *) cur+=$c have=1 ;;
+        esac ;;
+    esac
+    pos=$((pos + 1))
+  done
+  [ "$quote" != h ] || cur='' have=0
+  flush
+  depth=0
+  decide
+  ret=("${toks[@]}" "$sep" "${later[@]}") ret_docs=("${up_docs[@]}")
+}
 tokenize "$cmd"
+tokens=("${ret[@]}")
 
 # Usage: gate <repo> <pr>; returns when scripts/merge-gate passes, denies otherwise.
 gate() {
@@ -103,10 +209,11 @@ gate() {
   "$gate" "$1" "$2" >/dev/null 2>"$work/reason" || deny "PR $2 in $1: $(<"$work/reason")"
 }
 
-# Usage: pr_merge <arg>...; the arguments after `gh pr merge`.
+# Usage: pr_merge <is-command-word> <arg>...; the arguments after `gh pr merge`.
 pr_merge() {
-  local selector='' view
+  local word=$1 selector='' view
   local -a repo=()
+  shift
   while [ "$#" -gt 0 ]; do
     case $1 in
       -R|--repo) repo=(--repo "${2:-}"); [ "$#" -lt 2 ] || shift ;;
@@ -118,6 +225,10 @@ pr_merge() {
     esac
     shift
   done
+  # A word with $ is expanded by the shell, and a command before gh can append the selector.
+  [[ "$selector ${repo[*]:-}" != *'$'* ]] && { [ -n "$selector" ] || [ "$word" -eq 1 ]; } \
+    && { [ "$dir_known" -eq 1 ] || [ "${#repo[@]}" -gt 0 ]; } \
+    || deny "cannot tell which PR this merges: gh pr merge ${selector:-<current branch>}"
   view=$(cd "$dir" && gh pr view ${selector:+"$selector"} "${repo[@]}" --json number,url 2>/dev/null \
     | jq -er '"\(.url | capture("^https?://[^/]+/(?<s>[^/]+/[^/]+)/pull/[0-9]+$").s) \(.number)"' 2>/dev/null) \
     || deny "cannot tell which PR this merges: gh pr merge ${selector:-<current branch>}"
@@ -126,31 +237,62 @@ pr_merge() {
 
 # Usage: api_merge <arg>...; the arguments after `gh api`.
 api_merge() {
-  local arg
+  local arg prev='' graphql=0 body='' file
   for arg in "$@"; do
-    [[ $arg != *mergePullRequest* ]] || deny "a GraphQL merge cannot be checked; merge with gh pr merge"
-    [[ $arg =~ (^|/)repos/.+/pulls/.+/merge/?$ ]] || continue
-    [[ $arg =~ ^(https?://[^/]+)?/?repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pulls/([1-9][0-9]*)/merge/?$ ]] \
+    [[ ! $arg =~ $graphql_merge ]] || deny "a GraphQL merge cannot be checked; merge with gh pr merge"
+    [[ ! $arg =~ (^|/)graphql$ ]] || graphql=1
+    case $prev in --input) body=$arg ;; -F|-f|--field|--raw-field) [[ $arg != *=@* ]] || body=${arg#*=@} ;; esac
+    case $arg in --input=*) body=${arg#--input=} ;; -[Ff]?*=@*|--field=*=@*|--raw-field=*=@*) body=${arg#*=@} ;; esac
+    prev=$arg
+    [[ $arg =~ (^|/)repos/.+/pulls/.+/merge/?(\?.*)?$ ]] || continue
+    [[ $arg =~ ^(https?://[^/]+)?/?repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pulls/([1-9][0-9]*)/merge/?(\?.*)?$ ]] \
       || deny "cannot tell which PR this merges: gh api $arg"
     gate "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
   done
+  # A GraphQL body read from stdin or a file is checked in the call's text and in the file.
+  [ "$graphql" -eq 1 ] && [ -n "$body" ] || return 0
+  case $body in -) file=/dev/null ;; /*) file=$body ;; *) file=$dir/$body ;; esac
+  [[ ! $cmd =~ $graphql_merge ]] && ! grep -Eqs "$graphql_merge" "$file" \
+    || deny "a GraphQL merge cannot be checked; merge with gh pr merge"
 }
 
+at_word=1
 for ((k = 0; k < ${#tokens[@]}; k++)); do
-  if [ "${tokens[k]}" = cd ] && [ $((k + 1)) -lt ${#tokens[@]} ]; then
+  t=${tokens[k]} word=0
+  [ "$t" != "$sep" ] || { at_word=1; continue; }
+  name=${t##*/}
+  if [ "$at_word" -eq 1 ]; then
+    [[ ! $t =~ $assignment ]] || continue
+    at_word=0 word=1
+    [[ $name != *'$'* ]] || deny "cannot check what this runs: $t"
+  fi
+  if [ "$t" = cd ] && [ $((k + 1)) -lt ${#tokens[@]} ]; then
     next=${tokens[k + 1]/#\~/$HOME}
+    [[ $next != *'$'* ]] || dir_known=0
     case $next in /*) ;; *) next=$dir/$next ;; esac
     [ ! -d "$next" ] || dir=$next
     continue
   fi
-  [[ ${tokens[k]} == gh || ${tokens[k]} == */gh ]] || continue
   args=()
-  for ((k = k + 1; k < ${#tokens[@]}; k++)); do
-    [ "${tokens[k]}" != "$sep" ] || break
-    args+=("${tokens[k]}")
-  done
-  if [ "${args[0]:-} ${args[1]:-}" = "pr merge" ]; then pr_merge "${args[@]:2}"
-  elif [ "${args[0]:-}" = api ]; then api_merge "${args[@]:1}"
+  for ((j = k + 1; j < ${#tokens[@]}; j++)); do [ "${tokens[j]}" != "$sep" ] || break; args+=("${tokens[j]}"); done
+  if [[ $interpreters == *" $name "* ]]; then
+    # A substitution's output is unknown; a variable is unknown where the arguments run as a string.
+    strings=0
+    [ "$name" != eval ] && [[ ! " ${args[*]:-} " =~ \ -[A-Za-z]*c ]] || strings=1
+    [[ ${args[*]:-} != *'$()'* && ( $strings -eq 0 || ${args[*]:-} != *'$'* ) ]] \
+      || deny "cannot check what $name runs: ${args[*]}"
+    tokenize "${args[*]:-}"
+    tokens+=("$sep" "${ret[@]}")
+    k=$((j - 1))
+  elif [[ $script_runners == *" $name "* ]]; then
+    tokenize "${args[*]//[\"\'\\]/}"
+    tokens+=("$sep" "${ret[@]}")
+    k=$((j - 1))
+  elif [[ $t == gh || $t == */gh ]]; then
+    if [ "${args[0]:-} ${args[1]:-}" = "pr merge" ]; then pr_merge "$word" "${args[@]:2}"
+    elif [ "${args[0]:-}" = api ]; then api_merge "${args[@]:1}"
+    fi
+    k=$((j - 1))
   fi
 done
 exit 0

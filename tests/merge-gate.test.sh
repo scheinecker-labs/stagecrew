@@ -254,6 +254,207 @@ says "hook: merge after a here-string" "PR 6 in $repo: merge-gate: refused"
 event "gh pr \\${nl}merge 6"
 run "hook: line continuation" 2 "$hook"
 says "hook: line continuation" "PR 6 in $repo: merge-gate: refused"
+
+# Usage: hook_cases <want-exit> [<stderr-text>] < <commands>; one command per block, blocks separated
+# by a line ---. PR 6 is refused, so every command that runs a merge of it is denied.
+hook_cases() {
+  local want=$1 text=${2:-} block='' line
+  local -a blocks=()
+  while IFS= read -r line; do
+    if [ "$line" = --- ]; then blocks+=("${block%$'\n'}") block=''; else block+=$line$'\n'; fi
+  done
+  [ -z "$block" ] || blocks+=("${block%$'\n'}")
+  for block in "${blocks[@]}"; do
+    event "$block"
+    run "hook: [$block]" "$want" "$hook"
+    [ -z "$text" ] || says "hook: [$block]" "$text"
+  done
+}
+
+# A substitution runs inside double quotes, and a shell string runs: both are scanned as commands.
+hook_cases 2 "PR 6 in $repo: merge-gate: refused" <<'CASES'
+out="$(gh pr merge 6 --squash 2>&1)"; echo "$out"
+---
+echo "merged: $(gh pr merge 6 --squash)"
+---
+bash -c "gh pr merge 6 --squash"
+---
+sh -c 'gh pr merge 6'
+---
+eval "gh pr merge 6"
+---
+echo "`gh pr merge 6`"
+---
+echo "a $(echo "b $(gh pr merge 6)")"
+---
+env zsh -lc "cd /; gh pr merge 6"
+---
+cat <(gh pr merge 6)
+---
+echo "gh pr merge 6" | bash
+---
+bash <<< "gh pr merge 6"
+---
+echo "$(cat <<'EOF'
+gh pr merge 6
+EOF
+)" | bash
+---
+git commit -m "$(bash <<'EOF'
+gh pr merge 6
+EOF
+)"
+---
+(cat <<'EOF'
+gh pr merge 6
+EOF
+) | bash
+---
+cat <<'EOF' |
+gh pr merge 6
+EOF
+bash
+---
+cat <<'EOF' | tee note.sh | sh
+gh pr merge 6
+EOF
+---
+tee >(bash) <<'EOF'
+gh pr merge 6
+EOF
+---
+gh issue comment 9 --body-file - <<EOF
+merged: $(gh pr merge 6)
+EOF
+---
+gh issue comment 9 --body-file - <<EOF
+merged: `gh pr merge 6`
+EOF
+---
+x="$(case a in a) echo a ;; esac; gh pr merge 6)"
+---
+python3 -c "import os; os.system('gh pr merge 6')"
+---
+{ cat <<'EOF'
+gh pr merge 6
+EOF
+} | bash
+---
+bash <<'A'
+cat note.md
+A
+bash <<'B'
+gh pr merge 6
+B
+CASES
+
+# What the hook cannot resolve from the text is denied.
+hook_cases 2 "cannot check what" <<'CASES'
+x='gh pr merge 6'; $x
+---
+"$(cat <<'EOF'
+gh pr merge 6
+EOF
+)"
+---
+eval "$(cat <<'EOF'
+gh pr merge 6
+EOF
+)"
+---
+c='gh pr merge 6'; bash -c "$c"
+---
+source <(echo "gh pr merge 6")
+CASES
+hook_cases 2 "cannot tell which PR this merges" <<'CASES'
+gh pr merge "$(gh pr list --json number --jq '.[0].number')"
+---
+echo 6 | xargs gh pr merge --squash
+---
+cd "$somewhere" && gh pr merge 6
+CASES
+
+# A quoted mention, a heredoc that only cat reads, and a chain of readers stay allowed.
+hook_cases 0 <<'CASES'
+bash -c "echo 'gh pr merge 6'"
+---
+"$root/scripts/check" && bash "$root/tests/run" && echo "gh pr merge 6"
+---
+echo "\$(gh pr merge 6) is how the loop merges"
+---
+gh issue comment 9 --body "Run \`gh pr merge 6\` once approved"
+---
+git commit -m "$(cat <<'EOF'
+feat: document "run gh pr merge 6" in the loop
+
+Body line.
+EOF
+)"
+---
+gh pr create --title "feat: x" --body "$(cat <<'EOF'
+Next: gh pr merge 6 once "approved".
+EOF
+)"
+---
+cat <<'EOF' | gh issue comment 9 --body-file -
+Then: gh pr merge 6
+EOF
+---
+cat <<'EOF' | tee note.md | gh issue comment 9 --body-file -
+Then: gh pr merge 6
+EOF
+---
+cat <<'EOF' >note.md || true
+gh pr merge 6
+EOF
+---
+gh issue comment 9 --body-file - <<'EOF'
+merged: $(gh pr merge 6)
+EOF
+---
+gh api repos/example/project/issues/9/comments --input - <<'EOF'
+{"body": "Then gh pr merge 6; mergePullRequest stays denied."}
+EOF
+---
+gh api graphql -F query=@- <<'EOF'
+query { viewer { login } }
+EOF
+CASES
+
+# A GraphQL merge read from stdin or a file, and a REST merge with a query string.
+hook_cases 2 "a GraphQL merge cannot be checked" <<'CASES'
+gh api graphql -F query=@- <<'EOF'
+mutation { mergePullRequest(input: {pullRequestId: "x"}) { clientMutationId } }
+EOF
+---
+gh api graphql --input - <<'EOF'
+{"query": "mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"}
+EOF
+---
+echo '{"query": "mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"}' | gh api graphql --input -
+---
+gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {pullRequestId: "x"}) { clientMutationId } }'
+CASES
+printf '%s\n' '{"query": "mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"}' >"$work/merge.json"
+event "gh api graphql --input merge.json"
+run "hook: graphql merge from a file" 2 "$hook"
+says "hook: graphql merge from a file" "a GraphQL merge cannot be checked"
+event "gh api -X PUT repos/$repo/pulls/6/merge?merge_method=squash"
+run "hook: api merge with a query string" 2 "$hook"
+says "hook: api merge with a query string" "PR 6 in $repo: merge-gate: refused"
+
+# PR 5 passes: a merge inside a substitution is allowed, and the arguments after one are kept.
+pr 5 "[\"$label\"]" "$(labeled owner-a "$after")"
+event "gh api -X PUT 'repos/$repo/pulls/5/merge?merge_method=squash'"
+run "hook: api merge with a query string passing" 0 "$hook"
+event "out=\"\$(gh pr merge 5 --squash)\""
+run "hook: quoted merge passing" 0 "$hook"
+: >"$GH_STUB_DIR/calls"
+event "gh pr merge 5 --squash --body \"\$(cat <<'EOF'${nl}feat: x \"y\"${nl}EOF${nl})\" -R $repo"
+run "hook: arguments after a substitution" 0 "$hook"
+grep -qx "pr view 5 --repo $repo --json number,url" "$GH_STUB_DIR/calls" \
+  || fail "hook: arguments after a substitution: calls $(<"$GH_STUB_DIR/calls")"
+pr 6 '[]'
 rm -f "$GH_STUB_DIR/pr-view.json"
 event "gh pr merge 5"
 run "hook: PR unresolved" 2 "$hook"

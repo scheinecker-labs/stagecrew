@@ -183,6 +183,10 @@ put "$copy" scripts/tool "#!/usr/bin/env bash" "# previously a loop" "echo a"
 check "tests/lint with a history comment" 1 "$copy/tests/lint"
 has_line "tests/lint history finding" "scripts/tool:2: history"
 has_line "tests/lint history gate" "gate failed: comment-ratio"
+copy=$(lint_copy hook-syntax)
+put "$copy" hooks/broken "#!/usr/bin/env bash" "if then" "echo a"
+check "tests/lint with a syntax error in hooks" 1 "$copy/tests/lint"
+has_line "tests/lint hook syntax finding" "syntax: hooks/broken"
 
 [ "$failures" -eq 0 ] && echo "gates: all passed"
 exit $((failures > 0))
