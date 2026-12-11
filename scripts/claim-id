@@ -6,16 +6,17 @@
 #   not writable), one line on stderr only.
 set -euo pipefail
 unavailable() { echo "claim-id: unavailable: $1" >&2; exit 3; }
-id_shape='^loop-[0-9a-f]{8}$'
+id_prefix=loop-
+id_shape="^${id_prefix}[0-9a-f]{8}\$"
 tmp_dir=${STAGECREW_TMP_DIR:-}
 [ -n "$tmp_dir" ] && [ -d "$tmp_dir" ] || unavailable "STAGECREW_TMP_DIR is not a directory: '$tmp_dir'"
 store=$tmp_dir/agent-id
 
 if [ -e "$store" ]; then
   id=$(<"$store") || unavailable "cannot read $store"
-  [[ $id =~ $id_shape ]] || unavailable "$store does not hold an id of the shape loop-<8 hex>"
+  [[ $id =~ $id_shape ]] || unavailable "$store does not hold an id of the shape ${id_prefix}<8 hex>"
 else
-  printf -v id 'loop-%04x%04x' "$RANDOM" "$RANDOM"
+  printf -v id '%s%04x%04x' "$id_prefix" "$RANDOM" "$RANDOM"
   printf '%s\n' "$id" >"$store" 2>/dev/null || unavailable "cannot write $store"
 fi
 printf '%s\n' "$id"

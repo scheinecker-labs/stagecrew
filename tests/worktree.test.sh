@@ -84,6 +84,18 @@ expect "own commits" '[.base, .reused]' '["origin/feature/resume-10",true]'
   || fail "own commits: HEAD is not the remote tip"
 run "cleanup after resume" 0 in_run cleanup
 
+ahead_tip=$(git -C "$checkout" commit-tree -p dev -m "unpushed work" "dev^{tree}")
+git -C "$checkout" branch feature/ahead-11 "$ahead_tip"
+run "local branch ahead" 2 in_run create "$checkout" 11 --branch feature/ahead-11
+[ "$(git -C "$checkout" rev-parse feature/ahead-11 2>&1)" = "$ahead_tip" ] || fail "local branch ahead: the unpushed commit is gone"
+[ ! -e "$run_dir/worktree-11" ] && [ ! -e "$run_dir/worktree.json" ] || fail "local branch ahead: something was created"
+
+git -C "$checkout" branch feature/pre-12 dev
+run "pre-existing local branch" 0 in_run create "$checkout" 12 --branch feature/pre-12
+run "cleanup of a pre-existing branch" 0 in_run cleanup
+expect "cleanup of a pre-existing branch" '[.removed, .branch_deleted]' '[true,false]'
+git -C "$checkout" show-ref --verify --quiet refs/heads/feature/pre-12 || fail "cleanup: the pre-existing feature/pre-12 is gone"
+
 run "no tmp dir" 3 env -u STAGECREW_TMP_DIR "$worktree" cleanup
 run "usage" 3 in_run create "$checkout" 7
 

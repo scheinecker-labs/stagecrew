@@ -93,13 +93,13 @@ fresh route '[]' "## [stage:critic] REVISE" "## [stage:critic] APPROVE"
 echo '[{"number": 41, "body": "Closes #4"}]' >"$GH_STUB_DIR/prs.json"
 run "resume-route approved" 0 "$claim" resume-route "$repo" "$issue"
 expect "resume-route approved" '[.route, .pr]' '["merge",41]'
+echo '[{"number": 41, "body": "Closes #4"}, {"number": 42, "body": "resolves #4"}]' >"$GH_STUB_DIR/prs.json"
+run "resume-route two PRs" 0 "$claim" resume-route "$repo" "$issue"
+expect "resume-route two PRs" '[.route, .prs]' '["stop",[41,42]]'
 fresh route-revise '[]' "## [stage:critic] APPROVE" "## [stage:critic] REVISE"
 echo '[{"number": 41, "body": "Closes #4"}]' >"$GH_STUB_DIR/prs.json"
 run "resume-route revised" 0 "$claim" resume-route "$repo" "$issue"
 expect "resume-route revised" '[.route, .pr]' '["stop",41]'
-echo '[{"number": 41, "body": "Closes #4"}, {"number": 42, "body": "resolves #4"}]' >"$GH_STUB_DIR/prs.json"
-run "resume-route two PRs" 0 "$claim" resume-route "$repo" "$issue"
-expect "resume-route two PRs" '[.route, .prs]' '["stop",[41,42]]'
 echo '[]' >"$GH_STUB_DIR/prs.json"
 run "resume-route no PR" 2 "$claim" resume-route "$repo" "$issue"
 
