@@ -106,6 +106,20 @@ STAGECREW_TESTER_TIMEOUT_S=1 tester_on slow 2
 expect "timeout: verdict" .verdict '"ERROR"'
 comment | grep -qF 'timeout after 1 s' || fail "timeout: not named in the comment: $(comment)"
 
+# The sleep outlasts the 1 s timeout plus the 10 s kill grace of scripts/tester by one second, so
+# the run ignores TERM and is killed.
+fixture stubborn "$passing" 'trap "" TERM; sleep 12'
+STAGECREW_TESTER_TIMEOUT_S=1 tester_on stubborn 2
+expect "timeout ignoring TERM: verdict" .verdict '"ERROR"'
+[ "$(smoke)" = "[0,124]" ] || fail "timeout ignoring TERM: smoke exits are $(smoke), want [0,124]"
+comment | grep -qF 'timeout after 1 s' || fail "timeout ignoring TERM: not named in the comment: $(comment)"
+[ -z "$err" ] || fail "timeout ignoring TERM: stderr: $err"
+
+fixture killed "$passing" 'kill -KILL $$'
+STAGECREW_TESTER_TIMEOUT_S=5 tester_on killed 1
+expect "killed before the timeout: verdict" .verdict '"FAIL"'
+[ "$(smoke)" = "[0,137]" ] || fail "killed before the timeout: smoke exits are $(smoke), want [0,137]"
+
 fixture remote "$passing" "$failing"
 git clone --quiet "$work/remote/repo" "$work/remote/clone"
 git -C "$work/remote/clone" checkout --quiet -b stale "origin/$base"

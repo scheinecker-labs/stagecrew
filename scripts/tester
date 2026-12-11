@@ -5,8 +5,9 @@
 #   worktree, posts "## [stage:tester] <verdict>" on the run's issue, ending with the scripts/audit-line
 #   line, and prints {verdict, commands: [{name, base_exit, branch_exit, seconds}]}; seconds covers
 #   both runs. ERROR: a branch run was not found or not executable (126, 127) or hit the timeout,
-#   STAGECREW_TESTER_TIMEOUT_S seconds per run. FAIL: a command passes on base and fails on the
-#   branch. PASS otherwise; a command already failing on base is recorded. ERROR outranks FAIL.
+#   STAGECREW_TESTER_TIMEOUT_S seconds per run, a run killed after the grace period included.
+#   FAIL: a command passes on base and fails on the branch. PASS otherwise; a command already
+#   failing on base is recorded. ERROR outranks FAIL.
 # Exit: 0 PASS; 1 FAIL; 2 ERROR; 3 unavailable (usage, a tool missing, an unreadable input, no
 #   pr_base, an empty syntax_check or smoke_test, the comment not posted), one line on stderr only.
 set -euo pipefail
@@ -16,6 +17,7 @@ remote=origin
 timeout_s=${STAGECREW_TESTER_TIMEOUT_S:-1800}
 kill_after_s=10
 timeout_exit=124
+killed_exit=$((128 + 9))
 not_executable_exit=126
 not_found_exit=127
 usage="usage: tester <repo-path> --run <run.json> --config <config.json>"
@@ -48,11 +50,16 @@ cleanup() {
 trap cleanup EXIT
 git -C "$repo" worktree add --detach "$work/base" "$base_sha" >/dev/null 2>&1 || unavailable "cannot check out $base_name"
 
-# Usage: run_in <dir> <command>; prints "<exit> <seconds>" of the command run in <dir>.
+# Usage: run_in <dir> <command>; prints "<exit> <seconds>" of the command run in <dir>. The
+# redirections cover the subshell so that bash's "Killed" job message is not printed either.
 run_in() {
-  local start=$SECONDS rc=0
-  (cd "$1" && timeout --kill-after="$kill_after_s" "$timeout_s" bash -c "$2" </dev/null >/dev/null 2>&1) || rc=$?
-  echo "$rc $((SECONDS - start))"
+  local start=$SECONDS rc=0 seconds
+  (cd "$1" && timeout --kill-after="$kill_after_s" "$timeout_s" bash -c "$2") </dev/null >/dev/null 2>&1 || rc=$?
+  seconds=$((SECONDS - start))
+  # A command that ignores TERM is killed after the grace period: timeout then exits 128+9, and
+  # that run hit the timeout all the same.
+  if [ "$rc" -eq "$killed_exit" ] && [ "$seconds" -ge "$timeout_s" ]; then rc=$timeout_exit; fi
+  echo "$rc $seconds"
 }
 
 results='[]'
