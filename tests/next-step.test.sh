@@ -71,7 +71,7 @@ round_trip=(implementer:PASS tester:PASS critic:REVISE)
 sequence fresh-run "[\"dispatch\",\"validator\",\"fresh run\",1,$revise_cap]"
 expect "fresh run: model and effort from stagecrew.json" '[.model, .effort]' \
   "$(jq -c '[.models.validator, .efforts.validator]' "$root/stagecrew.json")"
-expect "fresh run: brief" .brief '"skills/work-issue/briefs/validator.md"'
+expect "fresh run: brief" .brief '"skills/work-issue/stages/validator.md"'
 sequence validator-go "[\"dispatch\",\"implementer\",\"validator GO\",1,$revise_cap]" validator:GO
 sequence happy-path "[\"script\",\"closer\",\"critic APPROVE\",1,$revise_cap]" \
   validator:GO implementer:PASS tester:PASS critic:APPROVE
@@ -88,6 +88,8 @@ expect "revise cap: no model on a stop" '[.model, .effort]' '[null,null]'
 sequence validator-stop "[\"stop\",\"validator\",\"validator STOP\",1,$revise_cap]" validator:STOP
 run "record after a stop" 2 "$run_state" record implementer PASS
 [[ $err == *"stop (validator STOP)"* ]] || fail "record after a stop: stderr: $err"
+sequence critic-escalate "[\"stop\",\"critic\",\"critic ESCALATE\",1,$revise_cap]" \
+  validator:GO implementer:PASS tester:PASS critic:ESCALATE
 
 fresh history
 printf 'The spec is testable.\n' >"$work/detail.md"
@@ -149,6 +151,8 @@ run "audit-line from the action" 0 "$audit_line" validator --model "$model" --ef
 [ "$out" = "model: $model, effort: $effort, stage: validator, verdict: GO" ] || fail "audit-line from the action: $out"
 run "audit-line scripted stage" 0 "$audit_line" closer --model script --effort script
 [ "$out" = "model: script, effort: script, stage: closer" ] || fail "audit-line scripted stage: $out"
+run "audit-line Critic escalation" 0 "$audit_line" critic --model opus --effort high --verdict ESCALATE
+[ "$out" = "model: opus, effort: high, stage: critic, verdict: ESCALATE" ] || fail "audit-line Critic escalation: $out"
 run "audit-line unset effort" 0 "$audit_line" tester --model haiku --effort default
 [ "$out" = "model: haiku, effort: default, stage: tester" ] || fail "audit-line unset effort: $out"
 run "audit-line without effort" 3 "$audit_line" critic --model opus

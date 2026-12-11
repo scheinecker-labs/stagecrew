@@ -13,7 +13,10 @@ export PATH="$root/tests/stubs:$PATH"
 failures=0
 repo=example/project
 issue=5
-label=$(jq -r .labels.rethink "$root/skills/work-issue/config-fields.json")
+fields=$root/skills/work-issue/config-fields.json
+label=$(jq -r .labels.rethink "$fields")
+items_heading=$(jq -r .markers.critic_items "$fields")
+summary_marker=$(jq -r .markers.implementer_summary "$fields")
 
 fail() { echo "not ok: $*"; failures=$((failures + 1)); }
 
@@ -46,30 +49,44 @@ fresh() {
 posts() { grep -c '^issue comment' "$GH_STUB_DIR/calls" || true; }
 last_comment() { jq -r '.comments[-1].body' "$GH_STUB_DIR/issue.json"; }
 
+# Stage comments shaped like the loop's own: list lines outside the items section, indented
+# continuation lines and a later summary line must not be read as items or as what was tried.
+critic_revise() {
+  printf '## [stage:critic] REVISE\n\n### AC review\n- AC 1: OK, tests/x.test.sh:10\n- AC 2: OK, tests/x.test.sh:20\n\n'
+  printf '%s\n' "$items_heading" "$@"
+  printf '\n### Non-blocking notes\n- nit: the usage line is long.\n'
+}
+implementer_ready() {
+  printf '## [stage:implementer] ready for test\n\n- Branch: `feature/parser-5`\n'
+  printf '%s\n' "$@" '- AC 1: done, scripts/parse'
+}
 three_rounds=(
-  $'## [stage:critic] REVISE\n\n- Left over from an earlier run.'
+  "$(critic_revise '- Left over from an earlier run.')"
+  $'## [rethink] revise cap reached\n\nFrom an earlier run.'
   "## [claim] loop-a"
   $'## [stage:validator] GO\n\n- Not a Critic item.'
-  $'## [stage:implementer] ready for test\n\nAdded the parser.'
+  "$(implementer_ready "$summary_marker Added the parser." "$summary_marker see the AC list below.")"
   $'## [stage:tester] PASS'
-  $'## [stage:critic] REVISE\n\n1. The parser ignores empty lines.\n2. Rename `tmp` to a meaningful name.'
-  $'## [stage:implementer] ready for test\n\nHandled empty lines in the parser.'
-  $'## [stage:critic] REVISE\n\n- [ ] The parser ignores empty lines.\n- The exit code 4 is undocumented.'
-  $'## [stage:implementer] ready for test\n\nRewrote the parser loop.'
-  $'## [stage:critic] REVISE\n\n* the parser   ignores empty lines.\n* Rename `tmp` to a meaningful name.\n* Add a test for a missing file.'
+  "$(critic_revise '1. The parser ignores empty lines.' '   - Read the lines in one loop.' \
+    '2. Rename `tmp` to a meaningful name.')"
+  "$(implementer_ready "  $summary_marker   Handled empty lines in the parser.  ")"
+  "$(critic_revise '- [ ] The parser ignores empty lines.' '   - Read the lines in one loop.' '- The exit code 4 is undocumented.')"
+  "$(implementer_ready "$summary_marker Rewrote the parser loop.")"
+  "$(critic_revise '* the parser   ignores empty lines.' '* Rename `tmp` to a meaningful name.' \
+    '* Add a test for a missing file.')"
 )
 
 fresh three-rounds "${three_rounds[@]}"
 echo '["bug"]' >"$GH_STUB_DIR/repo-labels.json"
 run "three rounds" 0 "$rethink" "$repo" "$issue"
-expect "three rounds: summary" '[.label, .rounds]' "[\"$label\",3]"
+expect "three rounds: summary" '[.label, .rounds, .posted]' "[\"$label\",3,true]"
 expect "three rounds: recurring" .recurring '["The parser ignores empty lines.","Rename `tmp` to a meaningful name."]'
 expect "three rounds: raised once" .once '["The exit code 4 is undocumented.","Add a test for a missing file."]'
 [ "$(posts)" -eq 1 ] || fail "three rounds: $(posts) comments posted, want 1"
 body=$(last_comment)
 want_body="## [rethink] revise cap reached
 
-Revise verdicts from the Critic: 3. Step back and rethink the approach; remove the label \`$label\` to release the issue.
+Revise verdicts: 3 (tester 0, critic 3). Step back and rethink the approach; remove the label \`$label\` to release the issue.
 
 ### What was tried per round
 - Round 1: Added the parser.
@@ -96,9 +113,23 @@ run "label exists" 0 "$rethink" "$repo" "$issue"
 ! grep -q '^label create' "$GH_STUB_DIR/calls" || fail "label exists: the label was created again"
 [ "$(jq -c '[.labels[].name]' "$GH_STUB_DIR/issue.json")" = "[\"$label\"]" ] || fail "label exists: labels not set"
 
+fresh rerun "${three_rounds[@]}" $'## [rethink] revise cap reached\n\nPosted before the label step failed.'
+run "rerun after a failed label step" 0 "$rethink" "$repo" "$issue"
+expect "rerun after a failed label step" .posted false
+[ "$(posts)" -eq 0 ] || fail "rerun after a failed label step: $(posts) comments posted, want 0"
+[ "$(jq -c '[.labels[].name]' "$GH_STUB_DIR/issue.json")" = "[\"$label\"]" ] || fail "rerun: labels not set"
+
+fresh tester-fails "## [claim] loop-a" "$(implementer_ready "$summary_marker Added the parser.")" \
+  $'## [stage:tester] FAIL\n\n- tests/x.test.sh fails.' "$(implementer_ready "$summary_marker Fixed the test.")" \
+  $'## [stage:tester] FAIL\n\n- tests/x.test.sh still fails.'
+run "cap reached through Tester failures" 0 "$rethink" "$repo" "$issue"
+expect "cap reached through Tester failures" '[.rounds, .recurring, .once]' '[2,[],[]]'
+[[ $(last_comment) == *"Revise verdicts: 2 (tester 2, critic 0)."* ]] || fail "Tester failures: comment is
+$(last_comment)"
+
 fresh no-revise "## [claim] loop-a" $'## [stage:implementer] ready for test\n\nAdded the parser.' $'## [stage:critic] APPROVE\n\n- Fine.'
 run "no revise" 2 "$rethink" "$repo" "$issue"
-[[ $err == *"no Critic revise verdict"* ]] || fail "no revise: stderr: $err"
+[[ $err == *"no revise verdict"* ]] || fail "no revise: stderr: $err"
 [ "$(posts)" -eq 0 ] || fail "no revise: a comment was posted"
 ! grep -q "^issue edit" "$GH_STUB_DIR/calls" || fail "no revise: a label was set"
 

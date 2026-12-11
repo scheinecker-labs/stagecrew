@@ -1,17 +1,18 @@
 {
   "stages": ["validator", "implementer", "tester", "critic"],
   "labels": { "rethink": "needs-rethink" },
+  "markers": { "critic_items": "### Actionable items", "implementer_summary": "Summary:" },
   "loop": {
     "order": ["validator", "implementer", "tester", "critic", "closer"],
     "revise_to": "implementer",
     "script": "script",
     "unset_effort": "default",
-    "brief": { "dispatch": "skills/work-issue/briefs/<stage>.md", "script": "scripts/<stage>" },
+    "brief": { "dispatch": "skills/work-issue/stages/<stage>.md", "script": "scripts/<stage>" },
     "verdicts": {
       "validator": { "GO": "next", "STOP": "stop" },
       "implementer": { "PASS": "next", "STOP": "stop" },
       "tester": { "PASS": "next", "FAIL": "revise" },
-      "critic": { "APPROVE": "next", "REVISE": "revise" },
+      "critic": { "APPROVE": "next", "REVISE": "revise", "ESCALATE": "stop" },
       "closer": { "merged": "done", "failed": "stop" }
     }
   },

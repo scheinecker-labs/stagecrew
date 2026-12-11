@@ -3,17 +3,20 @@
 # At the revise cap: posts one "## [rethink] revise cap reached" comment and sets the rethink label of
 #   skills/work-issue/config-fields.json, which scripts/claim acquire refuses. It reads the comments
 #   after the latest "## [claim]" one (all of them when there is none). Each "## [stage:implementer]"
-#   comment opens a round; its first body line is what was tried. A Critic item is a list line of a
-#   "## [stage:critic]" comment whose verdict routes to revise; items compare without case or extra
-#   whitespace, and an item raised in two or more rounds recurs. Prints {label, rounds, recurring, once}.
-# Exit: 0 posted and labelled; 2 refused (no Critic revise verdict to report), the reason on stderr;
-#   3 unavailable (usage, gh or jq missing, a failed gh call), one line on stderr only.
+#   comment opens a round; what was tried is its first line that starts with the implementer_summary
+#   marker. Every stage verdict that routes to revise is counted; a Critic item is a list line at the
+#   left margin under the critic_items heading, up to the next heading. Items compare without case or
+#   extra whitespace, and an item raised in two or more rounds recurs. A rethink comment already
+#   posted after the claim is not posted again. Prints {label, rounds, recurring, once, posted}.
+# Exit: 0 posted (or already posted) and labelled; 2 refused (no revise verdict to report), the
+#   reason on stderr; 3 unavailable (usage, gh or jq missing, a failed gh call), one line on stderr only.
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 fields=$here/../skills/work-issue/config-fields.json
 claim_marker='## [claim]'
-implementer_marker='## [stage:implementer]'
-critic_marker='## [stage:critic]'
+stage_marker='## [stage:'
+implementer_stage=implementer
+critic_stage=critic
 heading='## [rethink] revise cap reached'
 
 unavailable() { echo "rethink: unavailable: $1" >&2; exit 3; }
@@ -23,29 +26,44 @@ slug=$1 issue=$2
 [[ $issue =~ ^[1-9][0-9]*$ ]] || unavailable "not an issue number: '$issue'"
 for tool in gh jq; do command -v "$tool" >/dev/null 2>&1 || unavailable "$tool not found"; done
 label=$(jq -er '.labels.rethink' "$fields" 2>/dev/null) || unavailable "no labels.rethink in $fields"
-revise=$(jq -c '[.loop.verdicts.critic | to_entries[] | select(.value == "revise") | .key]' "$fields")
+items_marker=$(jq -er '.markers.critic_items' "$fields" 2>/dev/null) || unavailable "no markers.critic_items in $fields"
+summary_marker=$(jq -er '.markers.implementer_summary' "$fields" 2>/dev/null) \
+  || unavailable "no markers.implementer_summary in $fields"
+revise=$(jq -c '.loop.verdicts | map_values([to_entries[] | select(.value == "revise") | .key])
+  | with_entries(select(.value | length > 0))' "$fields")
 comments=$(gh issue view "$issue" --repo "$slug" --json comments 2>/dev/null) || unavailable "gh issue view $issue failed"
 
-summary=$(jq -c --arg claim "$claim_marker " --arg impl "$implementer_marker" --arg critic "$critic_marker " \
+summary=$(jq -c --arg claim "$claim_marker " --arg stage "$stage_marker" --arg impl "$implementer_stage" \
+  --arg critic "$critic_stage" --arg items "$items_marker" --arg tried "$summary_marker" --arg heading "$heading" \
   --arg name "$label" --argjson revise "$revise" '
   def lines: split("\n") | map(sub("\r$"; ""));
-  def norm: ascii_downcase | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "");
+  def trim: sub("^\\s+"; "") | sub("\\s+$"; "");
+  def norm: ascii_downcase | gsub("\\s+"; " ") | trim;
+  def section($h): (map(trim) | index($h)) as $i | if $i == null then [] else .[$i + 1:]
+    | (map(test("^#{1,6}\\s")) | index(true)) as $next | if $next == null then . else .[:$next] end end;
+  def verdict: if .[0] | startswith($stage)
+    then .[0] | ltrimstr($stage) | (capture("^(?<stage>[^\\]]+)\\]\\s*(?<verdict>\\S*)") // null) else null end;
   [.comments[] | .body // "" | lines] as $all
   | ([$all | to_entries[] | select(.value[0] | startswith($claim)) | .key] | last // -1) as $from
-  | reduce $all[$from + 1:][] as $c ({round: 0, revises: 0, tried: [], items: []};
-      if ($c[0] | startswith($impl)) then
-        .round += 1 | .tried += [{round, text: ([$c[1:][] | select(test("\\S"))] | first // "(no summary)")}]
-      elif ($c[0] | startswith($critic)) and ($c[0] | ltrimstr($critic) | split(" ")[0] | IN($revise[])) then
-        .revises += 1 | .round as $r
-        | .items += [$c[1:][] | capture("^\\s*(?:[-*]|[0-9]+\\.)\\s+(?:\\[[ xX]\\]\\s+)?(?<t>.*\\S)") | {round: $r, text: .t, norm: (.t | norm)}]
-      else . end)
+  | ([$all[$from + 1:][] | select(.[0] | startswith($heading))] | length > 0) as $already
+  | reduce $all[$from + 1:][] as $c ({round: 0, revises: ($revise | map_values(0)), tried: [], items: []};
+      ($c | verdict) as $v
+      | if $v == null then .
+      elif $v.stage == $impl then .round += 1
+        | .tried += [{round, text: ([$c[1:][] | trim | select(startswith($tried)) | ltrimstr($tried) | trim]
+            | first // "(no summary)")}]
+      elif ($revise[$v.stage] // [] | index($v.verdict)) == null then .
+      else .revises[$v.stage] += 1 | .round as $r
+        | if $v.stage != $critic then . else .items += [$c[1:] | section($items)[]
+            | capture("^(?:[-*]|[0-9]+\\.)\\s+(?:\\[[ xX]\\]\\s+)?(?<t>.*\\S)") | {round: $r, text: .t, norm: (.t | norm)}] end
+      end)
   | ([.items | to_entries[] | .value + {pos: .key}] | group_by(.norm)
       | map({text: .[0].text, rounds: (map(.round) | unique), pos: .[0].pos}) | sort_by(.pos)) as $grouped
-  | {"label": $name, rounds: .round, revises, tried,
+  | {"label": $name, rounds: .round, revises, tried, already: $already,
      recurring: [$grouped[] | select(.rounds | length > 1)], once: [$grouped[] | select(.rounds | length == 1)]}' \
   <<<"$comments" 2>/dev/null) || unavailable "gh issue view output unparseable"
-if jq -e '.revises == 0' <<<"$summary" >/dev/null; then
-  echo "rethink: refused: no Critic revise verdict after the latest claim" >&2
+if jq -e '([.revises[]] | add) == 0' <<<"$summary" >/dev/null; then
+  echo "rethink: refused: no revise verdict after the latest claim" >&2
   exit 2
 fi
 
@@ -53,13 +71,15 @@ body=$(jq -r --arg heading "$heading" '
   def entries(f): if length == 0 then "- none" else map(f) | join("\n") end;
   def in_rounds: (if (.rounds | length) > 1 then "rounds " else "round " end) + (.rounds | map(tostring) | join(", "));
   [$heading, "",
-   "Revise verdicts from the Critic: \(.revises). Step back and rethink the approach; remove the label `\(.label)` to release the issue.",
+   "Revise verdicts: \([.revises[]] | add) (\(.revises | to_entries | map("\(.key) \(.value)") | join(", "))). Step back and rethink the approach; remove the label `\(.label)` to release the issue.",
    "", "### What was tried per round", (.tried | entries("- Round \(.round): \(.text)")),
    "", "### Critic items that recur across rounds", (.recurring | entries("- \(.text) (\(in_rounds))")),
    "", "### Critic items raised once", (.once | entries("- \(.text) (\(in_rounds))"))] | join("\n")' <<<"$summary")
 
-gh issue comment "$issue" --repo "$slug" --body "$body" >/dev/null 2>&1 || unavailable "gh issue comment failed"
+if jq -e '.already | not' <<<"$summary" >/dev/null; then
+  gh issue comment "$issue" --repo "$slug" --body "$body" >/dev/null 2>&1 || unavailable "gh issue comment failed"
+fi
 add_label() { gh issue edit "$issue" --repo "$slug" --add-label "$label" >/dev/null 2>&1; }
 add_label || { gh label create "$label" --repo "$slug" --description "Revise cap reached; rethink before the next run" >/dev/null 2>&1 && add_label; } \
   || unavailable "could not set the label $label"
-jq -c '{"label": .label, rounds, recurring: [.recurring[].text], once: [.once[].text]}' <<<"$summary"
+jq -c '{"label": .label, rounds, recurring: [.recurring[].text], once: [.once[].text], posted: (.already | not)}' <<<"$summary"
