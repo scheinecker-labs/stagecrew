@@ -49,8 +49,7 @@ dir=${dir:-$PWD} dir_known=1
 # for the end) and sets ret to its words, unexpanded, with $sep between commands; the tokens of a
 # substitution follow its command. A heredoc body is skipped only when every command of its pipeline
 # reads it and its end line is found; ret_docs passes such bodies up to the enclosing pipeline.
-# Usage: tokenize <text> [<quote>] [<comments>]; a # comment is skipped only in the call's own text.
-tokenize() { local src=$1 pos=0 comments=${3:-0}; parse '' "${2:-}"; }
+tokenize() { local src=$1 pos=0; parse '' "${2:-}"; }
 scan_text() { tokenize "$1"; later+=("${ret[@]}" "$sep"); }
 add_doc() { d_strip+=("$1") d_delim+=("$2") d_body+=("$3") d_state+=("$4") d_found+=("$5") d_quoted+=("$6") d_reads+=(''); }
 
@@ -195,9 +194,6 @@ parse() {
           ';') boundary 1 0 ;;
           ' ' | $'\t') flush ;;
           $'\n') newline ;;
-          '#')
-            if [ "$have$comments" = 01 ]; then c=${src:pos}; c=${c%%$'\n'*}; pos=$((pos + ${#c} - 1))
-            else cur+=$c have=1; fi ;;
           \\) pos=$((pos + 1)); cur+=${src:pos:1} have=1 ;;
           *) cur+=$c have=1 ;;
         esac ;;
@@ -210,7 +206,7 @@ parse() {
   decide
   ret=("${toks[@]}" "$sep" "${later[@]}") ret_docs=("${up_docs[@]}")
 }
-tokenize "$cmd" '' 1
+tokenize "$cmd"
 tokens=("${ret[@]}")
 
 # Usage: gate <repo> <pr>; returns when scripts/merge-gate passes, denies otherwise.
@@ -353,7 +349,9 @@ for ((k = 0; k < ${#tokens[@]}; k++)); do
     k=$((j - 1))
   elif [[ $t == gh || $t == */gh ]]; then
     gh_call "$word" "${args[@]}"
-    k=$((j - 1))
+    # A gh among the arguments is checked too: a # comment joined to the next line can hide a call.
+    for ((m = k + 1; m < j; m++)); do [[ ${tokens[m]} != gh && ${tokens[m]} != */gh ]] || break; done
+    k=$((m - 1))
   fi
 done
 exit 0

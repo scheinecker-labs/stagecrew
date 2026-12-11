@@ -371,6 +371,16 @@ bash -c "true \# ; gh pr merge 6"
 ---
 tests/run # a comment ends with its line
 gh pr merge 6
+---
+x=${l%% #*}; gh pr merge 6
+---
+# note \
+gh pr merge 6
+---
+  # gh pr view 6 \
+gh pr merge 6
+---
+tests/run  # then gh pr merge 6 once approved
 CASES
 : >"$GH_STUB_DIR/calls"
 event "gh pr -R $repo merge 6"
@@ -488,8 +498,6 @@ gh api "repos/$repo/pulls/$n"
 gh api -X POST "repos/$repo/issues/9/comments" -f body="merge after approval"
 ---
 gh api graphql -f query='query($owner: String!) { repository(owner: $owner, name: "x") { mergeCommitAllowed } }' -F owner=example
----
-tests/run  # then gh pr merge 6 once approved
 CASES
 
 # A GraphQL merge read from stdin or a file, and a REST merge with a query string.
