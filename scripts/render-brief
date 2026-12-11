@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Usage: scripts/render-brief --stage <stage> --run <run.json> --config <config.json> --out <dir>
+#          [--set <name>=<value>]... [--append-file <file>]...
+# Renders the stage's dispatch brief (loop.brief of skills/work-issue/config-fields.json) for the
+#   run that scripts/run-state keeps into <out>/<stage>-round-<round>.md; prints {path, model, effort}.
+#   The brief's first line declares its placeholders, "<!-- placeholders: <name>... -->", and is not
+#   rendered. A {{name}} is filled from, first hit wins: --set; issue, round, stage, plugin_dir, the
+#   stage's verdicts, model and effort (the run's stage entry; no effort is the unset effort); a dotted
+#   path into the standards of a scripts/config-check output; markers.<name> from that same field file.
+#   Strings go in as they are, anything else as compact JSON, and are not scanned again. Each
+#   --append-file follows verbatim after a "---" line.
+# Exit: 0 rendered; 2 placeholder error (used but not declared, declared but not used, no value, or
+#   malformed), each named on stderr, no file written; 3 unavailable (usage, jq missing, a stage the
+#   run does not dispatch or without a brief, an unreadable input, the output not writable), one line
+#   on stderr only.
+set -euo pipefail
+case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
+root=$(cd "$here/.." && pwd)
+fields=$root/skills/work-issue/config-fields.json
+usage="usage: render-brief --stage <stage> --run <run.json> --config <config.json> --out <dir> [--set <name>=<value>]... [--append-file <file>]..."
+
+unavailable() { echo "render-brief: unavailable: $1" >&2; exit 3; }
+command -v jq >/dev/null 2>&1 || unavailable "jq not found"
+stage='' run='' config='' out='' sets='{}' appends=()
+while [ "$#" -gt 0 ]; do
+  [ "$#" -ge 2 ] || unavailable "$usage"
+  case $1 in
+    --stage) stage=$2 ;;
+    --run) run=$2 ;;
+    --config) config=$2 ;;
+    --out) out=$2 ;;
+    --set)
+      [[ $2 =~ ^[A-Za-z0-9_.]+= ]] || unavailable "--set needs <name>=<value>: $2"
+      sets=$(jq -c --arg k "${2%%=*}" --arg v "${2#*=}" '. + {($k): $v}' <<<"$sets") ;;
+    --append-file) [ -f "$2" ] && [ -r "$2" ] || unavailable "cannot read $2"; appends+=("$2") ;;
+    *) unavailable "unknown argument: $1" ;;
+  esac
+  shift 2
+done
+[ -n "$stage" ] && [ -n "$run" ] && [ -n "$config" ] && [ -n "$out" ] || unavailable "$usage"
+for f in "$fields" "$run" "$config"; do
+  jq -e 'type == "object"' "$f" >/dev/null 2>&1 || unavailable "not a readable JSON object: $f"
+done
+jq -e --arg st "$stage" '(.stages[$st].model | type) == "string" and (.round | type) == "number"' "$run" >/dev/null \
+  || unavailable "the run does not dispatch $stage"
+brief=$(jq -r --arg st "$stage" '.loop.brief.dispatch | gsub("<stage>"; $st)' "$fields")
+[ -f "$root/$brief" ] && [ -r "$root/$brief" ] || unavailable "no brief for $stage: $brief"
+
+result=$(jq -n -c --rawfile text "$root/$brief" --slurpfile run "$run" --slurpfile cfg "$config" \
+  --slurpfile schema "$fields" --argjson sets "$sets" --arg stage "$stage" --arg plugin_dir "$root" '
+  $run[0] as $r | $schema[0] as $s
+  | {issue: $r.issue, round: $r.round, stage: $stage, plugin_dir: $plugin_dir,
+     verdicts: ($s.loop.verdicts[$stage] // {} | keys_unsorted | join(", ")),
+     model: $r.stages[$stage].model, effort: ($r.stages[$stage].effort // $s.loop.unset_effort)} as $computed
+  | def value($n): if $sets | has($n) then $sets[$n] elif $computed | has($n) then $computed[$n]
+      else [$cfg[0].standards, {markers: $s.markers} | try getpath($n | split(".")) catch null
+            | select(. != null)] | first end;
+    def put: if type == "string" then . else tojson end;
+    "\\{\\{(?<n>[A-Za-z0-9_.]+)\\}\\}" as $pattern
+  | ($text | split("\n")) as $lines
+  | ($lines[0] | capture("^<!-- placeholders:(?<names>.*)-->$").names // null) as $names
+  | ($lines[1:] | join("\n")) as $body
+  | if $names == null then {errors: ["\($stage): the first line is not <!-- placeholders: <name>... -->"]} else
+    ($names | split(" ") | map(select(. != ""))) as $declared
+  | ([$body | match($pattern; "g").captures[0].string] | unique) as $used
+  | {errors: [(($used - $declared)[] | "\(.): used but not declared"),
+              (($declared - $used)[] | "\(.): declared but not used"),
+              ($used[] | select(value(.) == null) | "\(.): no value"),
+              (if $body | gsub($pattern; "") | contains("{{") then "a {{ that is not a {{name}} placeholder" else empty end)],
+     text: ($body | gsub($pattern; value(.n) | put)), model: $computed.model, effort: $computed.effort} end
+  ' 2>/dev/null) || unavailable "cannot render $brief"
+if jq -e '.errors | length > 0' <<<"$result" >/dev/null; then
+  jq -r --arg b "$brief" '.errors[] | "render-brief: placeholder: \($b): \(.)"' <<<"$result" >&2
+  exit 2
+fi
+
+mkdir -p "$out" 2>/dev/null && [ -w "$out" ] || unavailable "output directory not writable: $out"
+target=$(cd "$out" && pwd)/$stage-round-$(jq -r .round "$run").md
+{
+  jq -j .text <<<"$result"
+  for f in "${appends[@]+"${appends[@]}"}"; do
+    printf '\n---\n\n'
+    cat "$f"
+  done
+} >"$target.new" 2>/dev/null || unavailable "cannot write $target"
+mv -f "$target.new" "$target"
+jq -c --arg path "$target" '{path: $path, model, effort}' <<<"$result"
