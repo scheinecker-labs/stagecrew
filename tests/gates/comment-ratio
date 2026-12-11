@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: tests/gates/comment-ratio [<repo-dir>]
-# Prints the comment ratio per file in scripts/ and in total, and <file>:<line>: history for a
-# comment line in scripts/ or tests/ that carries a history marker.
+# Prints the comment ratio per script (a file starting with #!) in scripts/ and hooks/ and in total,
+# and <file>:<line>: history for a comment line in scripts/, hooks/ or tests/ with a history marker.
 # Exit: 0 clean, 1 findings, 2 usage.
 set -euo pipefail
 usage() { echo "usage: comment-ratio [<repo-dir>]" >&2; exit 2; }
@@ -13,15 +13,15 @@ max_percent=15
 history_marker='\bround [0-9]+|\bpreviously\b|\bno longer\b|#[0-9]+|\badr\b|docs/adr'
 fail=0
 
-history=$({ git ls-files -z -- scripts tests | xargs -0 -r grep -HnI --null -i -E -e "^[[:space:]]*#.*($history_marker)" -- 2>/dev/null || true; } |
+history=$({ git ls-files -z -- scripts hooks tests | xargs -0 -r grep -HnI --null -i -E -e "^[[:space:]]*#.*($history_marker)" -- 2>/dev/null || true; } |
   while IFS= read -r -d '' file && IFS= read -r rest; do
     printf '%s:%s: history\n' "$file" "${rest%%:*}"
   done)
 [ -z "$history" ] || { echo "$history"; fail=1; }
 
-# Per text file: comment lines (a first-line shebang excluded), then non-blank lines, then the name.
-counts=$(git ls-files -z -- scripts | while IFS= read -r -d '' file; do
-  grep -qI '' "$file" 2>/dev/null || continue
+# Per script: comment lines (the shebang excluded), then non-blank lines, then the name.
+counts=$(git ls-files -z -- scripts hooks | while IFS= read -r -d '' file; do
+  [ "$(head -c 2 "$file" 2>/dev/null)" = '#!' ] || continue
   awk -v file="$file" '
     NF { lines++ }
     /^[[:space:]]*#/ && !(FNR == 1 && /^#!/) { comments++ }

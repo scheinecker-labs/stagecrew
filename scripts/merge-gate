@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Usage: scripts/merge-gate <repo> <pr>
+# Passes when the PR carries labels.merge_approved of skills/work-issue/config-fields.json, added
+#   after its last push by an actor with a permitted role. Prints one JSON object.
+# Exit: 0 pass; 2 refused, the reason in the JSON and on stderr; 3 unavailable, one line on stderr.
+set -euo pipefail
+case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
+fields=$here/../skills/work-issue/config-fields.json
+permitted_roles='["admin","maintain"]'
+ts_def='def ts: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;'
+
+unavailable() { echo "merge-gate: unavailable: $1" >&2; exit 3; }
+[ "$#" -eq 2 ] || unavailable "usage: merge-gate <repo> <pr>"
+slug=$1 pr=$2
+[[ $slug =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || unavailable "not owner/repo: '$slug'"
+[[ $pr =~ ^[1-9][0-9]*$ ]] || unavailable "not a PR number: '$pr'"
+for tool in gh jq; do command -v "$tool" >/dev/null 2>&1 || unavailable "$tool not found"; done
+label=$(jq -er '.labels.merge_approved | strings' "$fields" 2>/dev/null) || unavailable "no labels.merge_approved in $fields"
+
+# Usage: refused <reason>; prints the verdict with the reason, then exits 2.
+refused() {
+  jq -nc --arg l "$label" --arg r "$1" '{pass: false, label: $l, reason: $r}'
+  echo "merge-gate: refused: $1" >&2
+  exit 2
+}
+
+pr_facts=$(gh api "repos/$slug/pulls/$pr" 2>/dev/null | jq -ce --arg l "$label" '
+  select((.labels | type) == "array" and (.head.sha | type) == "string")
+  | {labelled: any(.labels[]; .name == $l), head: .head.sha}' 2>/dev/null) \
+  || unavailable "cannot read the labels and the head of PR $pr"
+head=$(jq -r .head <<<"$pr_facts")
+[[ $head =~ ^[0-9a-f]{40}$ ]] || unavailable "not a head SHA: '$head'"
+jq -e .labelled <<<"$pr_facts" >/dev/null || refused "label $label is missing"
+
+# The push time: CI creates a check suite on every push; without one, the head's committer date.
+suite_time=$(gh api --paginate "repos/$slug/commits/$head/check-suites" 2>/dev/null \
+  | jq -er -s "$ts_def"' [.[].check_suites[].created_at | strings] | max_by(ts) // ""' 2>/dev/null) \
+  || unavailable "cannot read the check suites of $head"
+if [ -n "$suite_time" ]; then
+  pushed=$suite_time push_source="check suite"
+else
+  pushed=$(gh api "repos/$slug/commits/$head" 2>/dev/null | jq -er '.commit.committer.date | strings' 2>/dev/null) \
+    || unavailable "cannot read the committer date of $head"
+  push_source="committer date"
+fi
+
+# The latest add of the label counts.
+facts=$(gh api --paginate "repos/$slug/issues/$pr/timeline" 2>/dev/null | jq -ce -s --arg l "$label" --arg p "$pushed" "$ts_def"'
+  ([(add // [])[] | select(.event == "labeled" and .label.name == $l)] | last)
+  | select(.actor.login and .created_at)
+  | {actor: .actor.login, labeled_at: .created_at, after: ((.created_at | ts) > ($p | ts))}' 2>/dev/null) \
+  || unavailable "cannot read the add of label $label with its actor from the timeline of PR $pr"
+actor=$(jq -r .actor <<<"$facts")
+jq -e .after <<<"$facts" >/dev/null \
+  || refused "label $label (added $(jq -r .labeled_at <<<"$facts")) is older than the last push ($pushed, $push_source of $head)"
+
+[[ $actor =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] || unavailable "not a login: '$actor'"
+role=$(gh api "repos/$slug/collaborators/$actor/permission" 2>/dev/null | jq -er '.role_name | strings' 2>/dev/null) \
+  || unavailable "cannot read the permission of $actor"
+jq -ne --arg r "$role" --argjson ok "$permitted_roles" 'any($ok[]; . == $r)' >/dev/null \
+  || refused "$actor added label $label with role $role, not one of $(jq -r 'join(", ")' <<<"$permitted_roles")"
+jq -c --arg l "$label" --arg r "$role" --arg h "$head" --arg p "$pushed" --arg s "$push_source" \
+  '{pass: true, label: $l, actor, role: $r, labeled_at, head: $h, last_push: $p, push_source: $s}' <<<"$facts"

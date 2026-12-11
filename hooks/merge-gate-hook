@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# Usage: hooks/merge-gate-hook < <PreToolUse event JSON>
+# Denies a Bash call that runs `gh pr merge` or a `gh api` pull-request merge unless scripts/merge-gate
+#   passes for every PR the call merges.
+# Exit: 0 allowed; 2 denied, the reason on stderr.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+gate=$here/../scripts/merge-gate
+merge_call='(^|[^[:alnum:]_.-])gh[[:space:]]+(pr[[:space:]]+merge|api)([[:space:]]|$)'
+sep=$'\x1f'
+reading_commands=' cat tee git gh grep head tail wc sort jq '
+work=''
+
+deny() { echo "stagecrew merge gate: $1" >&2; exit 2; }
+# Any other non-zero exit would let the call through, so it becomes a deny.
+finish() {
+  local rc=$?
+  [ -z "$work" ] || rm -rf "$work"
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || echo "stagecrew merge gate: the hook failed (exit $rc); denied" >&2
+  [ "$rc" -eq 0 ] || exit 2
+}
+trap finish EXIT
+
+input=$(cat)
+if ! command -v jq >/dev/null 2>&1; then
+  grep -Eq 'gh[[:space:]]+(pr[[:space:]]+merge|api)' <<<"${input//[\"\'\\]/}" && deny "jq not found; cannot check a merge call"
+  exit 0
+fi
+cmd=$(jq -r '.tool_input.command // empty' <<<"$input")
+cmd=${cmd//$'\\\n'/}
+dir=$(jq -r '.cwd // empty' <<<"$input")
+# Quotes and backslashes are dropped first, so "gh" pr merge is still seen.
+grep -Eq "$merge_call" <<<"${cmd//[\"\'\\]/}" || exit 0
+dir=${dir:-$PWD}
+
+flush() { [ "$have" -eq 0 ] || tokens+=("$cur"); cur='' have=0; }
+
+# Usage: tokenize <text>; appends the words of <text> to tokens without expanding anything, control
+# operators as $sep. A heredoc body is dropped only when a command of $reading_commands reads it, not
+# piped on, and its end line is found; otherwise its words are tokenized with the quotes removed.
+tokenize() {
+  local text=$1 i=0 j c cur='' have=0 quote='' start=${#tokens[@]} word reads strip delim doc line body found
+  local -a docs=()
+  while [ "$i" -lt "${#text}" ]; do
+    c=${text:i:1}
+    if [ -n "$quote" ]; then
+      if [ "$c" = "$quote" ]; then quote=''
+      elif [ "$quote" = '"' ] && [ "$c" = '\' ]; then i=$((i + 1)); cur+=${text:i:1}
+      else cur+=$c; fi
+    elif [ "${text:i:3}" = '<<<' ]; then
+      cur+='<<<' have=1 i=$((i + 2))
+    elif [ "${text:i:2}" = '<<' ]; then
+      flush
+      i=$((i + 2)) strip=0 delim='' word='' reads=0
+      [ "${text:i:1}" != - ] || { strip=1; i=$((i + 1)); }
+      while [[ ${text:i:1} == [[:blank:]] ]]; do i=$((i + 1)); done
+      while [ "$i" -lt "${#text}" ] && [[ ${text:i:1} != [[:space:]\;\&\|\(\)\<\>] ]]; do
+        [[ ${text:i:1} == [\"\'\\] ]] || delim+=${text:i:1}
+        i=$((i + 1))
+      done
+      i=$((i - 1))
+      for ((j = start; j < ${#tokens[@]}; j++)); do
+        [[ ${tokens[j]} =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || { word=${tokens[j]##*/}; break; }
+      done
+      [[ -z $word || -z $delim || $reading_commands != *" $word "* ]] || reads=1
+      docs+=("$reads$strip$delim")
+    else
+      case $c in
+        \'|\") quote=$c have=1 ;;
+        ' '|$'\t') flush ;;
+        '|') flush; tokens+=("$sep"); start=${#tokens[@]}; docs=("${docs[@]/#1/0}") ;;
+        ';'|'&'|'('|')'|'`') flush; tokens+=("$sep"); start=${#tokens[@]} ;;
+        $'\n')
+          flush; tokens+=("$sep")
+          for doc in "${docs[@]}"; do
+            reads=${doc:0:1} strip=${doc:1:1} delim=${doc:2} body='' found=0
+            while [ "$i" -lt "${#text}" ]; do
+              line=${text:i+1}
+              line=${line%%$'\n'*}
+              i=$((i + 1 + ${#line}))
+              while [ "$strip" -eq 1 ] && [[ $line == $'\t'* ]]; do line=${line#$'\t'}; done
+              [ "$line" != "$delim" ] || { found=1; break; }
+              body+=$line$'\n'
+            done
+            [ "$reads$found" = 11 ] || { tokenize "${body//[\"\'\\]/}"; tokens+=("$sep"); }
+          done
+          docs=() start=${#tokens[@]} ;;
+        \\) i=$((i + 1)); cur+=${text:i:1} have=1 ;;
+        *) cur+=$c have=1 ;;
+      esac
+    fi
+    i=$((i + 1))
+  done
+  flush
+}
+tokens=()
+tokenize "$cmd"
+
+# Usage: gate <repo> <pr>; returns when scripts/merge-gate passes, denies otherwise.
+gate() {
+  [[ $cmd != *GH_REPO* ]] || deny "a merge call that sets GH_REPO cannot be checked; pass --repo instead"
+  [ -n "$work" ] || work=$(mktemp -d 2>/dev/null) || deny "cannot create a temporary directory"
+  "$gate" "$1" "$2" >/dev/null 2>"$work/reason" || deny "PR $2 in $1: $(<"$work/reason")"
+}
+
+# Usage: pr_merge <arg>...; the arguments after `gh pr merge`.
+pr_merge() {
+  local selector='' view
+  local -a repo=()
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      -R|--repo) repo=(--repo "${2:-}"); [ "$#" -lt 2 ] || shift ;;
+      --repo=*) repo=(--repo "${1#--repo=}") ;;
+      -R?*) repo=(--repo "${1#-R}") ;;
+      -t|--subject|-b|--body|-F|--body-file|-A|--author-email|--match-head-commit) [ "$#" -lt 2 ] || shift ;;
+      -*) ;;
+      *) [ -n "$selector" ] || selector=$1 ;;
+    esac
+    shift
+  done
+  view=$(cd "$dir" && gh pr view ${selector:+"$selector"} "${repo[@]}" --json number,url 2>/dev/null \
+    | jq -er '"\(.url | capture("^https?://[^/]+/(?<s>[^/]+/[^/]+)/pull/[0-9]+$").s) \(.number)"' 2>/dev/null) \
+    || deny "cannot tell which PR this merges: gh pr merge ${selector:-<current branch>}"
+  gate "${view% *}" "${view##* }"
+}
+
+# Usage: api_merge <arg>...; the arguments after `gh api`.
+api_merge() {
+  local arg
+  for arg in "$@"; do
+    [[ $arg != *mergePullRequest* ]] || deny "a GraphQL merge cannot be checked; merge with gh pr merge"
+    [[ $arg =~ (^|/)repos/.+/pulls/.+/merge/?$ ]] || continue
+    [[ $arg =~ ^(https?://[^/]+)?/?repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pulls/([1-9][0-9]*)/merge/?$ ]] \
+      || deny "cannot tell which PR this merges: gh api $arg"
+    gate "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+  done
+}
+
+for ((k = 0; k < ${#tokens[@]}; k++)); do
+  if [ "${tokens[k]}" = cd ] && [ $((k + 1)) -lt ${#tokens[@]} ]; then
+    next=${tokens[k + 1]/#\~/$HOME}
+    case $next in /*) ;; *) next=$dir/$next ;; esac
+    [ ! -d "$next" ] || dir=$next
+    continue
+  fi
+  [[ ${tokens[k]} == gh || ${tokens[k]} == */gh ]] || continue
+  args=()
+  for ((k = k + 1; k < ${#tokens[@]}; k++)); do
+    [ "${tokens[k]}" != "$sep" ] || break
+    args+=("${tokens[k]}")
+  done
+  if [ "${args[0]:-} ${args[1]:-}" = "pr merge" ]; then pr_merge "${args[@]:2}"
+  elif [ "${args[0]:-}" = api ]; then api_merge "${args[@]:1}"
+  fi
+done
+exit 0

@@ -1,0 +1,17 @@
+{
+  "description": "stagecrew merge gate: denies a Bash call that runs gh pr merge or a gh api pull-request merge unless scripts/merge-gate passes.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/merge-gate-hook\"",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

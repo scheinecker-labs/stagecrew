@@ -3,7 +3,8 @@
 # Serves <dir>/issue.json ({labels, comments}) and <dir>/prs.json (open PRs); `issue comment`
 # appends to issue.json, after first appending <dir>/before-comment.json when that file exists;
 # `issue edit --add-label` adds a label that <dir>/repo-labels.json (names) holds, or any label when
-# that file is absent; `label create` appends to repo-labels.json.
+# that file is absent; `label create` appends to repo-labels.json; `pr view` serves <dir>/pr-view.json;
+# `api [--paginate] <endpoint>` serves <dir>/api/<endpoint>.json.
 # Every call is logged as one line in <dir>/calls.
 # Exit: 0 served; 1 unsupported command or missing fixture, named on stderr.
 set -euo pipefail
@@ -57,6 +58,22 @@ case "${1:-} ${2:-}" in
   "pr list")
     [ -f "$dir/prs.json" ] || unsupported "$* (no prs.json)"
     cat "$dir/prs.json"
+    ;;
+  "pr view")
+    [ -f "$dir/pr-view.json" ] || unsupported "$* (no pr-view.json)"
+    cat "$dir/pr-view.json"
+    ;;
+  api\ *)
+    shift
+    endpoint=''
+    while [ "$#" -gt 0 ]; do
+      case $1 in
+        --paginate) shift ;;
+        *) endpoint=${1#/}; shift ;;
+      esac
+    done
+    [ -f "$dir/api/$endpoint.json" ] || unsupported "api $endpoint (no fixture)"
+    cat "$dir/api/$endpoint.json"
     ;;
   *) unsupported "$*" ;;
 esac
