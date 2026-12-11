@@ -11,7 +11,7 @@ start=$(microseconds)
 fail=0
 while IFS= read -r f; do
   bash -n "$f" || { echo "syntax: $f"; fail=1; }
-done < <(grep -rlE '^#!/usr/bin/env bash' scripts tests 2>/dev/null || true)
+done < <(grep -rlE '^#!/usr/bin/env bash' scripts hooks tests 2>/dev/null || true)
 while IFS= read -r f; do
   jq empty "$f" 2>/dev/null || { echo "json: $f"; fail=1; }
 done < <(find . -name '*.json' -not -path './.git/*')

@@ -1,6 +1,6 @@
 {
   "stages": ["validator", "implementer", "tester", "critic"],
-  "labels": { "rethink": "needs-rethink" },
+  "labels": { "rethink": "needs-rethink", "merge_approved": "merge:approved" },
   "markers": { "critic_items": "### Actionable items", "implementer_summary": "Summary:" },
   "loop": {
     "order": ["validator", "implementer", "tester", "critic", "closer"],

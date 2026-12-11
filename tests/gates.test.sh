@@ -132,6 +132,23 @@ check "comment-ratio within the limit" 0 "$gates/comment-ratio" "$repo"
 has_line "comment-ratio shebang excluded" "scripts/other: 0.0% (0/3)"
 has_line "comment-ratio total" "total: 9.1% (1/11)"
 
+repo=$(new_repo ratio-hooks)
+put "$repo" scripts/tool "#!/usr/bin/env bash" "echo a" "echo b" "echo c"
+put "$repo" hooks/hook "#!/usr/bin/env bash" "# what it does" "echo a"
+put "$repo" hooks/hooks.json "{" '  "hooks": {}' "}"
+check "comment-ratio with hooks" 0 "$gates/comment-ratio" "$repo"
+has_line "comment-ratio hook counted" "hooks/hook: 33.3% (1/3)"
+has_line "comment-ratio hook total" "total: 14.3% (1/7)"
+if grep -q 'hooks.json' <<<"$out"; then fail "comment-ratio: hooks.json counted: $out"; fi
+put "$repo" hooks/other "#!/usr/bin/env bash" "# what it does" "echo a"
+check "comment-ratio over the limit with hooks" 1 "$gates/comment-ratio" "$repo"
+has_line "comment-ratio hooks exceeded" "total: exceeds 15%"
+
+repo=$(new_repo history-hooks)
+put "$repo" hooks/hook "#!/usr/bin/env bash" "# previously a loop" "echo a"
+check "comment-ratio history in hooks" 1 "$gates/comment-ratio" "$repo"
+has_line "comment-ratio hook history" "hooks/hook:2: history"
+
 mkdir "$work/plain"
 for gate in leak-scan english-only comment-ratio; do
   check "$gate usage" 2 "$gates/$gate" "$work/clean" extra
@@ -166,6 +183,10 @@ put "$copy" scripts/tool "#!/usr/bin/env bash" "# previously a loop" "echo a"
 check "tests/lint with a history comment" 1 "$copy/tests/lint"
 has_line "tests/lint history finding" "scripts/tool:2: history"
 has_line "tests/lint history gate" "gate failed: comment-ratio"
+copy=$(lint_copy hook-syntax)
+put "$copy" hooks/broken "#!/usr/bin/env bash" "if then" "echo a"
+check "tests/lint with a syntax error in hooks" 1 "$copy/tests/lint"
+has_line "tests/lint hook syntax finding" "syntax: hooks/broken"
 
 [ "$failures" -eq 0 ] && echo "gates: all passed"
 exit $((failures > 0))
