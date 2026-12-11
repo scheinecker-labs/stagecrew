@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Usage: scripts/preflight-probe
+# Prints {tmp_dir, tools}: the run's new mktemp -d directory and each prerequisite's status.
+# Exit: 0 ready; 2 a prerequisite is missing, named on stderr, tmp_dir null and no directory made;
+#   3 the temporary directory is unavailable, one line on stderr only.
+set -euo pipefail
+prerequisites=(bash git gh jq)
+ok=ok
+
+status_of() {
+  if ! command -v "$1" >/dev/null 2>&1; then echo missing
+  elif [ "$1" = gh ] && ! gh auth status >/dev/null 2>&1; then echo "not logged in"
+  else echo "$ok"; fi
+}
+
+json_string() { local s=${1//\\/\\\\}; printf '"%s"' "${s//\"/\\\"}"; }
+
+tools='' failed=()
+for tool in "${prerequisites[@]}"; do
+  status=$(status_of "$tool")
+  [ "$status" = "$ok" ] || failed+=("$tool ($status)")
+  tools+="${tools:+,}$(json_string "$tool"):$(json_string "$status")"
+done
+
+if [ "${#failed[@]}" -gt 0 ]; then
+  printf '{"tmp_dir":null,"tools":{%s}}\n' "$tools"
+  printf -v named '%s, ' "${failed[@]}"
+  echo "preflight-probe: prerequisite missing: ${named%, }" >&2
+  exit 2
+fi
+if ! tmp_dir=$(mktemp -d 2>/dev/null) || [ ! -d "$tmp_dir" ]; then
+  echo "preflight-probe: unavailable: mktemp -d failed, no temporary directory" >&2
+  exit 3
+fi
+printf '{"tmp_dir":%s,"tools":{%s}}\n' "$(json_string "$tmp_dir")" "$tools"

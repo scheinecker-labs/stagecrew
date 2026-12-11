@@ -1,0 +1,43 @@
+{
+  "branch_pattern": "feature/<short>-<issue>",
+  "default_branch": "dev",
+  "pr_base": "dev",
+  "commit_format": "conventional",
+  "syntax_check": "tests/lint",
+  "smoke_test": "tests/run",
+  "deploy_command": "",
+  "linter": "",
+  "docs_command": "",
+  "commit_identity": {
+    "name": "Dominik Scheinecker",
+    "email": "269312923+domek-at@users.noreply.github.com"
+  },
+  "models": {
+    "validator": "sonnet",
+    "implementer": "opus",
+    "tester": "sonnet",
+    "critic": "opus"
+  },
+  "efforts": {
+    "validator": "medium",
+    "implementer": "high",
+    "tester": "medium",
+    "critic": "high"
+  },
+  "hard_gates": [
+    "No direct commits to dev or main",
+    "No secrets in the repository",
+    "no_unconfigured_coauthors",
+    "English only in code, comments, docs, issues, PRs and commits",
+    "No reference to or dependency on another plugin or repository",
+    "Code comments state what and why; never history, review rounds, issue numbers or ADR pointers"
+  ],
+  "default_oos": [
+    "Features outside init-agents, create-issue, work-issue and release notes"
+  ],
+  "ac_templates": [
+    "tests/lint and tests/run pass",
+    "Every new or changed script has tests under tests/",
+    ".claude-plugin/plugin.json version follows semver for the change"
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "stages": ["validator", "implementer", "tester", "critic"],
+  "vocabularies": {
+    "model": ["opus", "sonnet", "haiku", "fable"],
+    "effort": ["low", "medium", "high", "xhigh", "max"]
+  },
+  "fields": [
+    { "name": "branch_pattern", "mandatory": true, "type": "string" },
+    { "name": "default_branch", "mandatory": true, "type": "string" },
+    { "name": "pr_base", "mandatory": true, "type": "string" },
+    { "name": "commit_format", "mandatory": true, "type": "string" },
+    { "name": "syntax_check", "mandatory": true, "type": "string" },
+    { "name": "smoke_test", "mandatory": true, "type": "string" },
+    { "name": "commit_identity.name", "mandatory": true, "type": "string" },
+    { "name": "commit_identity.email", "mandatory": true, "type": "string" },
+    { "name": "models.validator", "mandatory": true, "type": "model" },
+    { "name": "models.implementer", "mandatory": true, "type": "model" },
+    { "name": "models.tester", "mandatory": true, "type": "model" },
+    { "name": "models.critic", "mandatory": true, "type": "model" },
+    { "name": "deploy_command", "mandatory": false, "type": "string", "default": "" },
+    { "name": "linter", "mandatory": false, "type": "string", "default": "" },
+    { "name": "docs_command", "mandatory": false, "type": "string", "default": "" },
+    { "name": "hard_gates", "mandatory": false, "type": "string_list", "default": [] },
+    { "name": "default_oos", "mandatory": false, "type": "string_list", "default": [] },
+    { "name": "ac_templates", "mandatory": false, "type": "string_list", "default": [] },
+    { "name": "efforts.validator", "mandatory": false, "type": "effort", "default": null },
+    { "name": "efforts.implementer", "mandatory": false, "type": "effort", "default": null },
+    { "name": "efforts.tester", "mandatory": false, "type": "effort", "default": null },
+    { "name": "efforts.critic", "mandatory": false, "type": "effort", "default": null },
+    { "name": "revise_cap", "mandatory": false, "type": "positive_integer", "default": 3 },
+    { "name": "wallclock_min", "mandatory": false, "type": "positive_integer", "default": 240 }
+  ]
+}
