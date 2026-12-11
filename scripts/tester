@@ -13,7 +13,8 @@
 # Revert check: of the files the branch changes since its merge base, a test file lies under a tests/
 #   or test/ directory or is named *.test.*, *_test.* or test_*.*; the others are reverted in a
 #   throwaway worktree and smoke_test must fail there. Skipped, with the reason, when the branch
-#   changes no test file or no other file, or smoke_test fails on the branch.
+#   changes no test file or no other file, or smoke_test fails on the branch, or the revert run ends
+#   in a timeout or is not found or not executable, which proves nothing.
 # Recurrence: each FAIL or ERROR line of the comment is followed by "recurrence: tester/<class>",
 #   <class> from this list: command-fails tests-pass-without-change timeout not-executable not-found
 # Exit: 0 PASS; 1 FAIL; 2 ERROR; 3 unavailable (usage, a tool missing, an unreadable input, no
@@ -115,11 +116,15 @@ else
     fi
   done
   read -r revert_exit revert_s < <(run_in "$work/revert" "$smoke_cmd")
+  unproving=$(jq -r --arg e "$revert_exit" '.[$e] // empty' <<<"$invocation_classes")
+  if [ -n "$unproving" ]; then
+    revert_reason="the revert run of $smoke_name ended in $unproving, which proves nothing"
+  fi
 fi
 revert=$(jq -nc --arg reason "$revert_reason" --argjson exit "$revert_exit" --argjson s "$revert_s" \
   --argjson n "${#test_files[@]}" '$ARGS.positional as $p
   | {ran: ($reason == ""), reason: (if $reason == "" then null else $reason end), test_files: $p[:$n],
-     reverted: (if $reason == "" then $p[$n:] else [] end), exit: $exit, seconds: $s}' \
+     reverted: (if $exit != null then $p[$n:] else [] end), exit: $exit, seconds: $s}' \
   --args "${test_files[@]+"${test_files[@]}"}" "${other_files[@]+"${other_files[@]}"}")
 
 result=$(jq -c --argjson invocation "$invocation_classes" --argjson revert "$revert" --arg fails "$fails_class" \

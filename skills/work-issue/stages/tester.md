@@ -21,7 +21,9 @@ You run on `{{model}}` at effort `{{effort}}`.
    its merge base with that ref, a test file lies under a `tests/` or `test/` directory or is
    named `*.test.*`, `*_test.*` or `test_*.*`. In a throwaway worktree of the branch, revert the
    other files to the merge base, keep the test files, and run `{{smoke_test}}`: it must fail.
-   Skip it, with the reason, when the branch changes no test file or no other file.
+   Skip it, with the reason, when the branch changes no test file or no other file. A revert run
+   that is not found, not executable or out of time proves nothing: record the check as skipped,
+   with that reason.
 4. Verdict:
    - **ERROR**: a branch run could not be invoked: command not found (127), not executable (126),
      or it did not finish in time. ERROR outranks FAIL.

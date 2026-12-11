@@ -14,6 +14,7 @@ issue=7
 base=dev
 passing='exit 0'
 failing='exit 1'
+run_tests='shopt -s nullglob; for t in tests/*.test.sh; do bash "$t" || exit 1; done'
 audit=$("$root/scripts/audit-line" tester --model script --effort script)
 
 fail() { echo "not ok: $*"; failures=$((failures + 1)); }
@@ -86,7 +87,7 @@ fixture() {
 # Usage: value_fixture <name> <test-line>; ./smoke runs every tests/*.test.sh, and the branch changes
 # ./value from printing 1 to printing 2 and adds tests/value.test.sh running <test-line>.
 value_fixture() {
-  base_repo "$1" 'shopt -s nullglob; for t in tests/*.test.sh; do bash "$t" || exit 1; done'
+  base_repo "$1" "$run_tests"
   write "$1" value '#!/usr/bin/env bash' 'echo 1'
   on_branch "$1"
   write "$1" value '#!/usr/bin/env bash' 'echo 2'
@@ -214,7 +215,7 @@ expect "revert passes the new test: FAIL" '[.verdict, .revert_check.ran, .revert
 expect "revert passes the new test: finding" .findings '[{"verdict":"FAIL","class":"tests-pass-without-change","command":"smoke_test"}]'
 recurrence vacuous
 
-base_repo test-only 'shopt -s nullglob; for t in tests/*.test.sh; do bash "$t" || exit 1; done'
+base_repo test-only "$run_tests"
 on_branch test-only
 write test-only tests/more.test.sh '#!/usr/bin/env bash' 'exit 0'
 finish test-only
@@ -233,6 +234,49 @@ finish derive
 tester_on derive 1
 expect "derived test files" '.revert_check | [.test_files, .reverted]' \
   '[["src/b_test.go","test_c.py","tests/a.test.sh"],["src/d.sh"]]'
+
+base_repo dirs "$passing"
+on_branch dirs
+for path in tests/helper.sh src/test/data.txt; do write dirs "$path" '# fixture'; done
+finish dirs
+tester_on dirs 0
+expect "test files by directory" '.revert_check | [.test_files, .reverted]' '[["src/test/data.txt","tests/helper.sh"],[]]'
+
+base_repo added "$run_tests"
+on_branch added
+write added added '#!/usr/bin/env bash' 'exit 0'
+write added tests/added.test.sh '#!/usr/bin/env bash' '[ -x ./added ]'
+finish added
+tester_on added 0
+expect "revert removes an added file" '[.verdict, .revert_check.ran, .revert_check.reverted, .revert_check.exit != 0]' \
+  '["PASS",true,["added"],true]'
+
+# The branch adds ./smoke itself, so the revert run cannot find it.
+base_repo unrunnable "$passing"
+rm -f "$work/unrunnable/repo/smoke"
+on_branch unrunnable
+write unrunnable smoke '#!/usr/bin/env bash' "$run_tests"
+write unrunnable tests/more.test.sh '#!/usr/bin/env bash' 'exit 0'
+finish unrunnable
+tester_on unrunnable 0
+expect "revert run not found: skipped" '[.verdict, (.revert_check | .ran, .reason, .reverted, .exit)]' \
+  '["PASS",false,"the revert run of smoke_test ended in not-found, which proves nothing",["smoke"],127]'
+comment | grep -qx 'Revert check: skipped, the revert run of smoke_test ended in not-found, which proves nothing.' \
+  || fail "revert run not found: skip not in the comment: $(comment)"
+
+base_repo moved "$run_tests"
+write moved value '#!/usr/bin/env bash' 'echo 1'
+on_branch moved
+write moved value '#!/usr/bin/env bash' 'echo 2'
+write moved tests/value.test.sh '#!/usr/bin/env bash' '[ "$(./value)" = 2 ]'
+commit "$work/moved/repo" branch
+git -C "$work/moved/repo" checkout --quiet "$base"
+write moved other '# fixture'
+commit "$work/moved/repo" "dev moves on"
+git -C "$work/moved/repo" checkout --quiet "feature/case-$issue"
+finish moved
+tester_on moved 0
+expect "revert to the merge base, not the tip of dev" '[.verdict, .revert_check.reverted]' '["PASS",["value"]]'
 
 for class in $classes; do
   [[ " ${seen_classes[*]} " == *" $class "* ]] || fail "recurrence class $class not seen in any comment"
