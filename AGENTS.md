@@ -31,7 +31,6 @@ work-issue:
   ac_templates:
     - "tests/lint and tests/run pass"
     - "Every new or changed script has tests under tests/"
-    - ".claude-plugin/plugin.json version follows semver for the change"
 ---
 
 # stagecrew
