@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Usage: scripts/tester <repo-path> --run <run.json> --config <config.json>
+# Runs syntax_check, linter (when set) and smoke_test of a scripts/config-check output on the branch
+#   checked out at <repo-path> and on pr_base (origin/<pr_base>, else <pr_base>) in a throwaway
+#   worktree, posts "## [stage:tester] <verdict>" on the run's issue, ending with the scripts/audit-line
+#   line, and prints {verdict, commands: [{name, base_exit, branch_exit, seconds}]}; seconds covers
+#   both runs. ERROR: a branch run was not found or not executable (126, 127) or hit the timeout,
+#   STAGECREW_TESTER_TIMEOUT_S seconds per run, a run killed after the grace period included.
+#   FAIL: a command passes on base and fails on the branch. PASS otherwise; a command already
+#   failing on base is recorded. ERROR outranks FAIL.
+# Exit: 0 PASS; 1 FAIL; 2 ERROR; 3 unavailable (usage, a tool missing, an unreadable input, no
+#   pr_base, an empty syntax_check or smoke_test, the comment not posted), one line on stderr only.
+set -euo pipefail
+case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
+stage=tester
+remote=origin
+timeout_s=${STAGECREW_TESTER_TIMEOUT_S:-1800}
+kill_after_s=10
+timeout_exit=124
+killed_exit=$((128 + 9))
+not_executable_exit=126
+not_found_exit=127
+usage="usage: tester <repo-path> --run <run.json> --config <config.json>"
+
+unavailable() { echo "tester: unavailable: $1" >&2; exit 3; }
+[ "$#" -eq 5 ] && [ "$2" = --run ] && [ "$4" = --config ] || unavailable "$usage"
+repo=$1 run=$3 config=$5
+for tool in git jq gh timeout; do command -v "$tool" >/dev/null 2>&1 || unavailable "$tool not found"; done
+[[ $timeout_s =~ ^[1-9][0-9]*$ ]] || unavailable "STAGECREW_TESTER_TIMEOUT_S is not a positive integer: '$timeout_s'"
+git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1 || unavailable "not a git checkout: $repo"
+repo=$(git -C "$repo" rev-parse --show-toplevel)
+issue=$(jq -er '.issue | numbers' "$run" 2>/dev/null) || unavailable "no issue in $run"
+commands=$(jq -ce '.standards | select(type == "object")
+  | [{name: "syntax_check", cmd: .syntax_check}, {name: "linter", cmd: (.linter // "")},
+     {name: "smoke_test", cmd: .smoke_test}] | map(select(.name != "linter" or .cmd != ""))' "$config" 2>/dev/null) \
+  || unavailable "no standards in $config"
+empty=$(jq -r '[.[] | select((.cmd | type) != "string" or .cmd == "") | .name] | join(", ")' <<<"$commands")
+[ -z "$empty" ] || unavailable "empty command: $empty"
+base_name=$(jq -er '.standards.pr_base | strings | select(. != "")' "$config") || unavailable "no pr_base in $config"
+base_sha=$(git -C "$repo" rev-parse --verify --quiet "$remote/$base_name^{commit}" \
+  || git -C "$repo" rev-parse --verify --quiet "$base_name^{commit}") || unavailable "no ref $base_name"
+branch_sha=$(git -C "$repo" rev-parse HEAD)
+
+work=$(mktemp -d)
+cleanup() {
+  git -C "$repo" worktree remove --force "$work/base" >/dev/null 2>&1 || true
+  git -C "$repo" worktree prune >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+git -C "$repo" worktree add --detach "$work/base" "$base_sha" >/dev/null 2>&1 || unavailable "cannot check out $base_name"
+
+# Usage: run_in <dir> <command>; prints "<exit> <seconds>" of the command run in <dir>. The
+# redirections cover the subshell so that bash's "Killed" job message is not printed either.
+run_in() {
+  local start=$SECONDS rc=0 seconds
+  (cd "$1" && timeout --kill-after="$kill_after_s" "$timeout_s" bash -c "$2") </dev/null >/dev/null 2>&1 || rc=$?
+  seconds=$((SECONDS - start))
+  # A command that ignores TERM is killed after the grace period: timeout then exits 128+9, and
+  # that run hit the timeout all the same.
+  if [ "$rc" -eq "$killed_exit" ] && [ "$seconds" -ge "$timeout_s" ]; then rc=$timeout_exit; fi
+  echo "$rc $seconds"
+}
+
+results='[]'
+for ((i = 0; i < $(jq length <<<"$commands"); i++)); do
+  name=$(jq -r ".[$i].name" <<<"$commands") cmd=$(jq -r ".[$i].cmd" <<<"$commands")
+  read -r base_exit base_s < <(run_in "$work/base" "$cmd")
+  read -r branch_exit branch_s < <(run_in "$repo" "$cmd")
+  results=$(jq -c --arg n "$name" --argjson b "$base_exit" --argjson h "$branch_exit" --argjson s $((base_s + branch_s)) \
+    '. + [{name: $n, base_exit: $b, branch_exit: $h, seconds: $s}]' <<<"$results")
+done
+
+result=$(jq -c --argjson invocation "[$timeout_exit, $not_executable_exit, $not_found_exit]" '
+  {verdict: (if any(.[]; .branch_exit | IN($invocation[])) then "ERROR"
+             elif any(.[]; .base_exit == 0 and .branch_exit != 0) then "FAIL" else "PASS" end),
+   commands: .}' <<<"$results")
+verdict=$(jq -r .verdict <<<"$result")
+audit=$("$here/audit-line" "$stage" --model script --effort script 2>&1) || unavailable "$audit"
+body=$(jq -r --arg header "## [stage:$stage] $verdict" --arg base "$base_name" --arg bsha "$base_sha" \
+  --arg hsha "$branch_sha" --arg audit "$audit" --argjson timeout "$timeout_s" \
+  --argjson to "$timeout_exit" --argjson nx "$not_executable_exit" --argjson nf "$not_found_exit" '
+  def side($e): if $e == 0 then "pass" elif $e == $to then "timeout after \($timeout) s"
+    elif $e == $nx then "not executable" elif $e == $nf then "not found" else "exit \($e)" end;
+  ([.commands[] | select(.base_exit != 0) | .name]) as $already
+  | [$header, "", "Base: `\($base)` at \($bsha); branch at \($hsha).", "",
+     "| command | base | branch | seconds |", "|---|---|---|---|",
+     (.commands[] | "| `\(.name)` | \(side(.base_exit)) | \(side(.branch_exit)) | \(.seconds) |"), "",
+     (if $already == [] then empty else "Already failing on base, not a FAIL: \($already | join(", ")).", "" end),
+     $audit] | join("\n")' <<<"$result")
+(cd "$repo" && gh issue comment "$issue" --body "$body" >/dev/null 2>&1) || unavailable "comment not posted on issue $issue"
+printf '%s\n' "$result"
+case $verdict in PASS) exit 0 ;; FAIL) exit 1 ;; *) exit 2 ;; esac

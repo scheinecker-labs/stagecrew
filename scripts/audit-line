@@ -2,7 +2,8 @@
 # Usage: scripts/audit-line <stage> --model <model> --effort <effort> [--verdict <verdict>]
 # Prints the line every stage comment ends with: "model: <m>, effort: <e>, stage: <s>[, verdict: <v>]".
 #   A dispatched stage names a model and an effort from the vocabularies of
-#   skills/work-issue/config-fields.json (or its unset effort); a scripted stage names script for both.
+#   skills/work-issue/config-fields.json (or its unset effort); a scripted stage names script for both,
+#   and so may a dispatched stage whose own script (loop.brief.script) did the work.
 # Exit: 0 printed; 3 unavailable (usage, jq missing, a stage, model, effort or verdict the schema does
 #   not allow), one line on stderr only.
 set -euo pipefail
@@ -25,11 +26,16 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$model" ] && [ -n "$effort" ] || unavailable "$usage"
 command -v jq >/dev/null 2>&1 || unavailable "jq not found"
+own_script=$(jq -r --arg st "$stage" '.loop.brief.script // "" | gsub("<stage>"; $st)' "$fields" 2>/dev/null) \
+  || unavailable "field schema unreadable: $fields"
+has_script=false
+[ -n "$own_script" ] && [ -x "$here/../$own_script" ] && has_script=true
 
-problem=$(jq -r --arg st "$stage" --arg m "$model" --arg e "$effort" --arg v "$verdict" '
+problem=$(jq -r --arg st "$stage" --arg m "$model" --arg e "$effort" --arg v "$verdict" --argjson own "$has_script" '
   .loop as $l | .vocabularies as $voc
   | if ($l.order | index($st)) == null then "unknown stage: \($st)"
     elif ($v != "" and $l.verdicts[$st][$v] == null) then "\($st) has no verdict \($v)"
+    elif $own and $m == $l.script and $e == $l.script then ""
     elif (.stages | index($st)) == null then
       (if $m == $l.script and $e == $l.script then "" else "\($st) is scripted: model and effort are \($l.script)" end)
     elif ($voc.model | index($m)) == null then "model not in the vocabulary: \($m)"

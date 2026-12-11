@@ -13,7 +13,8 @@ trap 'rm -rf "$work"' EXIT
 failures=0
 issue=5
 max_brief_bytes=5120
-sets=(--set slug=example/project --set branch=feature/parser-5 --set worktree=/tmp/example-worktree)
+sets=(--set slug=example/project --set branch=feature/parser-5 --set worktree=/tmp/example-worktree
+  --set run_file=/tmp/example-run.json --set config_file=/tmp/example-config.json)
 
 fail() { echo "not ok: $*"; failures=$((failures + 1)); }
 
@@ -44,7 +45,7 @@ new_run() {
 }
 
 new_run repo "$root/stagecrew.json"
-for stage in validator implementer critic; do
+for stage in validator implementer tester critic; do
   brief=$root/skills/work-issue/stages/$stage.md
   [ "$(wc -c <"$brief")" -le "$max_brief_bytes" ] || fail "$stage: brief over $max_brief_bytes bytes"
   grep -q 'Only a safety or permission refusal stops you' "$brief" || fail "$stage: no refusal rule"
