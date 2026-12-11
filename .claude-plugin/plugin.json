@@ -1,6 +1,6 @@
 {
   "name": "stagecrew",
-  "version": "0.3.0",
+  "version": "0.2.0",
   "description": "Claude Code plugin that takes a GitHub issue to a reviewed, tested, merged pull request: Validator, Implementer, Tester, Critic and Closer as separate stages.",
   "author": {
     "name": "Dominik Scheinecker",
