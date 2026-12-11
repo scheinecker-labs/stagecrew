@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Usage: GH_STUB_DIR=<dir> gh <command>...
 # Serves <dir>/issue.json ({labels, comments}) and <dir>/prs.json (open PRs); `issue comment`
-# appends to issue.json, after first appending <dir>/before-comment.json when that file exists.
+# appends to issue.json, after first appending <dir>/before-comment.json when that file exists;
+# `issue edit --add-label` adds a label that <dir>/repo-labels.json (names) holds, or any label when
+# that file is absent; `label create` appends to repo-labels.json.
 # Every call is logged as one line in <dir>/calls.
 # Exit: 0 served; 1 unsupported command or missing fixture, named on stderr.
 set -euo pipefail
@@ -36,6 +38,21 @@ case "${1:-} ${2:-}" in
     fi
     jq --arg body "$(option body "$@")" '.comments += [{body: $body}]' "$issue" >"$issue.new"
     mv -f "$issue.new" "$issue"
+    ;;
+  "issue edit")
+    [ -f "$issue" ] || unsupported "$* (no issue.json)"
+    name=$(option add-label "$@") || unsupported "$*"
+    if [ -f "$dir/repo-labels.json" ] && ! jq -e --arg n "$name" "index(\$n)" "$dir/repo-labels.json" >/dev/null; then
+      echo "stub gh: label not found: $name" >&2
+      exit 1
+    fi
+    jq --arg n "$name" ".labels += [{name: \$n}]" "$issue" >"$issue.new"
+    mv -f "$issue.new" "$issue"
+    ;;
+  "label create")
+    [ -f "$dir/repo-labels.json" ] || echo "[]" >"$dir/repo-labels.json"
+    jq --arg n "$3" ". + [\$n]" "$dir/repo-labels.json" >"$dir/repo-labels.json.new"
+    mv -f "$dir/repo-labels.json.new" "$dir/repo-labels.json"
     ;;
   "pr list")
     [ -f "$dir/prs.json" ] || unsupported "$* (no prs.json)"

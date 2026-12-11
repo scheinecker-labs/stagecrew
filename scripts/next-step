@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Usage: scripts/next-step <run.json>
+# Prints the next action of the run that scripts/run-state keeps, as one JSON object {action, stage,
+#   brief, model, effort, round, revise_left, wallclock_left_s, reason}. action: dispatch (a stage
+#   with a model in the config), script (a scripted stage; model and effort name script), stop, done.
+#   Stage order and verdict routes: the loop block of skills/work-issue/config-fields.json. Owner waits
+#   do not count against the wallclock; STAGECREW_NOW (epoch seconds) stands in for the clock.
+# Exit: 0 action printed; 3 unreadable state (usage, jq missing, run.json or the field schema
+#   unreadable), one line on stderr only.
+set -euo pipefail
+case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
+fields=$here/../skills/work-issue/config-fields.json
+unavailable() { echo "next-step: unavailable: $1" >&2; exit 3; }
+[ "$#" -eq 1 ] || unavailable "usage: next-step <run.json>"
+command -v jq >/dev/null 2>&1 || unavailable "jq not found"
+[ -f "$1" ] || unavailable "no run state at $1"
+jq -e '.loop.verdicts | type == "object"' "$fields" >/dev/null 2>&1 || unavailable "field schema unreadable: $fields"
+now=${STAGECREW_NOW:-$(printf '%(%s)T' -1)}
+[[ $now =~ ^[0-9]+$ ]] || unavailable "STAGECREW_NOW is not epoch seconds: '$now'"
+
+jq -c --argjson now "$now" --slurpfile schema "$fields" '
+  $schema[0] as $s | $s.loop as $l
+  | if ([.issue, .round, .started_at, .revise_cap, .wallclock_min] | all(type == "number"))
+       and (.history | type) == "array" and (.waits | type) == "array" and (.stages | type) == "object"
+    then . else error("missing fields") end
+  | ([.waits[] | (.end // $now) - .start] | add // 0) as $waited
+  | (.wallclock_min * 60 - ($now - .started_at - $waited)) as $wallclock_left
+  | (.revise_cap - (.round - 1)) as $revise_left
+  | (.history | last) as $last
+  | (if $last == null then "next" else $l.verdicts[$last.stage][$last.verdict] // error("unknown verdict") end) as $route
+  | (if $last == null then $l.order[0]
+     elif $route == "next" then $l.order[($l.order | index($last.stage)) + 1]
+     elif $route == "revise" then $l.revise_to
+     else $last.stage end) as $stage
+  | (if $last == null then "fresh run" else "\($last.stage) \($last.verdict)" end) as $because
+  | {action: null, stage: $stage, brief: null, model: null, effort: null, round,
+     revise_left: ([$revise_left, 0] | max), wallclock_left_s: ([$wallclock_left, 0] | max), reason: $because} as $base
+  | . as $run
+  | if $route == "done" or $stage == null then $base + {action: "done"}
+    elif $route == "stop" then $base + {action: "stop"}
+    elif $route == "revise" and $revise_left <= 0 then $base + {action: "stop", reason: "revise-cap"}
+    elif $wallclock_left <= 0 then $base + {action: "stop", reason: "wallclock"}
+    elif $run.stages[$stage] then
+      $base + {action: "dispatch", brief: ($l.brief.dispatch | gsub("<stage>"; $stage)),
+               model: $run.stages[$stage].model, effort: ($run.stages[$stage].effort // $l.unset_effort)}
+    else $base + {action: "script", brief: ($l.brief.script | gsub("<stage>"; $stage)), model: $l.script, effort: $l.script}
+    end' "$1" 2>/dev/null || unavailable "unreadable run state $1"
