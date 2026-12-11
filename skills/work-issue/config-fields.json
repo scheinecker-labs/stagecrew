@@ -11,7 +11,7 @@
     "verdicts": {
       "validator": { "GO": "next", "STOP": "stop" },
       "implementer": { "PASS": "next", "STOP": "stop" },
-      "tester": { "PASS": "next", "FAIL": "revise" },
+      "tester": { "PASS": "next", "FAIL": "revise", "ERROR": "stop", "UNAVAILABLE": "fallback" },
       "critic": { "APPROVE": "next", "REVISE": "revise", "ESCALATE": "stop" },
       "closer": { "merged": "done", "failed": "stop" }
     }

@@ -88,6 +88,8 @@ dir=$(fixture unknown-key '.test_globs = ["tests/**/*.test.sh"] | .models.review
 run "unknown key" 0 "$check_script" "$dir"
 expect "unknown key: not in the output" '[paths[] | select(. == "test_globs" or . == "reviewer")]' '[]'
 [[ $out != *test_globs* && $out != *reviewer* ]] || fail "unknown key: appears in the output: $out"
+jq -e '[.fields[].name] | index("test_globs") == null' "$root/skills/work-issue/config-fields.json" >/dev/null \
+  || fail "config-fields.json declares test_globs"
 
 mkdir "$work/invalid-json"
 printf '{"pr_base": "dev",\n' >"$work/invalid-json/stagecrew.json"

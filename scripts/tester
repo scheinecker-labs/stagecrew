@@ -2,14 +2,23 @@
 # Usage: scripts/tester <repo-path> --run <run.json> --config <config.json>
 # Runs syntax_check, linter (when set) and smoke_test of a scripts/config-check output on the branch
 #   checked out at <repo-path> and on pr_base (origin/<pr_base>, else <pr_base>) in a throwaway
-#   worktree, posts "## [stage:tester] <verdict>" on the run's issue, ending with the scripts/audit-line
-#   line, and prints {verdict, commands: [{name, base_exit, branch_exit, seconds}]}; seconds covers
-#   both runs. ERROR: a branch run was not found or not executable (126, 127) or hit the timeout,
-#   STAGECREW_TESTER_TIMEOUT_S seconds per run, a run killed after the grace period included.
-#   FAIL: a command passes on base and fails on the branch. PASS otherwise; a command already
-#   failing on base is recorded. ERROR outranks FAIL.
+#   worktree, then the revert check; posts "## [stage:tester] <verdict>" on the run's issue, ending
+#   with the scripts/audit-line line, and prints {verdict, commands: [{name, base_exit, branch_exit,
+#   seconds}], revert_check: {ran, reason, test_files, reverted, exit, seconds}, findings: [{verdict,
+#   class, command}]}; a command's seconds cover both runs. ERROR: a branch run was not found or not
+#   executable (126, 127) or hit the timeout, STAGECREW_TESTER_TIMEOUT_S seconds per run, a run killed
+#   after the grace period included. FAIL: a command passes on base and fails on the branch, or
+#   smoke_test passes in the revert check. PASS otherwise; a command already failing on base is
+#   recorded. ERROR outranks FAIL.
+# Revert check: of the files the branch changes since its merge base, a test file lies under a tests/
+#   or test/ directory or is named *.test.*, *_test.* or test_*.*; the others are reverted in a
+#   throwaway worktree and smoke_test must fail there. Skipped, with the reason, when the branch
+#   changes no test file or no other file, or smoke_test fails on the branch.
+# Recurrence: each FAIL or ERROR line of the comment is followed by "recurrence: tester/<class>",
+#   <class> from this list: command-fails tests-pass-without-change timeout not-executable not-found
 # Exit: 0 PASS; 1 FAIL; 2 ERROR; 3 unavailable (usage, a tool missing, an unreadable input, no
-#   pr_base, an empty syntax_check or smoke_test, the comment not posted), one line on stderr only.
+#   pr_base or merge base, an empty syntax_check or smoke_test, the comment not posted), one line on
+#   stderr only.
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 stage=tester
@@ -40,10 +49,18 @@ base_name=$(jq -er '.standards.pr_base | strings | select(. != "")' "$config") |
 base_sha=$(git -C "$repo" rev-parse --verify --quiet "$remote/$base_name^{commit}" \
   || git -C "$repo" rev-parse --verify --quiet "$base_name^{commit}") || unavailable "no ref $base_name"
 branch_sha=$(git -C "$repo" rev-parse HEAD)
+merge_base=$(git -C "$repo" merge-base "$base_sha" "$branch_sha" 2>/dev/null) || unavailable "no merge base of $base_name and HEAD"
+test_dirs=(tests test)
+test_names=('*.test.*' '*_test.*' 'test_*.*')
+smoke_name=smoke_test
+fails_class=command-fails
+vacuous_class=tests-pass-without-change
+invocation_classes="{\"$timeout_exit\": \"timeout\", \"$not_executable_exit\": \"not-executable\", \"$not_found_exit\": \"not-found\"}"
 
 work=$(mktemp -d)
 cleanup() {
-  git -C "$repo" worktree remove --force "$work/base" >/dev/null 2>&1 || true
+  local wt
+  for wt in base revert; do git -C "$repo" worktree remove --force "$work/$wt" >/dev/null 2>&1 || true; done
   git -C "$repo" worktree prune >/dev/null 2>&1 || true
   rm -rf "$work"
 }
@@ -62,6 +79,13 @@ run_in() {
   echo "$rc $seconds"
 }
 
+is_test_file() {
+  local d n
+  for d in "${test_dirs[@]}"; do [[ /$1 == */"$d"/* ]] && return 0; done
+  for n in "${test_names[@]}"; do [[ ${1##*/} == $n ]] && return 0; done
+  return 1
+}
+
 results='[]'
 for ((i = 0; i < $(jq length <<<"$commands"); i++)); do
   name=$(jq -r ".[$i].name" <<<"$commands") cmd=$(jq -r ".[$i].cmd" <<<"$commands")
@@ -71,22 +95,60 @@ for ((i = 0; i < $(jq length <<<"$commands"); i++)); do
     '. + [{name: $n, base_exit: $b, branch_exit: $h, seconds: $s}]' <<<"$results")
 done
 
-result=$(jq -c --argjson invocation "[$timeout_exit, $not_executable_exit, $not_found_exit]" '
-  {verdict: (if any(.[]; .branch_exit | IN($invocation[])) then "ERROR"
-             elif any(.[]; .base_exit == 0 and .branch_exit != 0) then "FAIL" else "PASS" end),
-   commands: .}' <<<"$results")
+test_files=() other_files=()
+while IFS= read -r -d '' path; do
+  if is_test_file "$path"; then test_files+=("$path"); else other_files+=("$path"); fi
+done < <(git -C "$repo" diff -z --name-only --no-renames "$merge_base" "$branch_sha")
+smoke_cmd=$(jq -r --arg n "$smoke_name" '.[] | select(.name == $n) | .cmd' <<<"$commands")
+smoke_exit=$(jq --arg n "$smoke_name" '.[] | select(.name == $n) | .branch_exit' <<<"$results")
+revert_reason='' revert_exit=null revert_s=0
+if [ "${#test_files[@]}" -eq 0 ]; then revert_reason="the branch changes no test file"
+elif [ "${#other_files[@]}" -eq 0 ]; then revert_reason="the branch changes no file other than tests"
+elif [ "$smoke_exit" -ne 0 ]; then revert_reason="$smoke_name fails on the branch"
+else
+  git -C "$repo" worktree add --detach "$work/revert" "$branch_sha" >/dev/null 2>&1 || unavailable "cannot check out the branch to revert"
+  for path in "${other_files[@]}"; do
+    if git -C "$repo" cat-file -e "$merge_base:$path" 2>/dev/null; then
+      git -C "$work/revert" checkout --quiet "$merge_base" -- "$path" 2>/dev/null || unavailable "cannot revert $path"
+    else
+      rm -f "$work/revert/$path"
+    fi
+  done
+  read -r revert_exit revert_s < <(run_in "$work/revert" "$smoke_cmd")
+fi
+revert=$(jq -nc --arg reason "$revert_reason" --argjson exit "$revert_exit" --argjson s "$revert_s" \
+  --argjson n "${#test_files[@]}" '$ARGS.positional as $p
+  | {ran: ($reason == ""), reason: (if $reason == "" then null else $reason end), test_files: $p[:$n],
+     reverted: (if $reason == "" then $p[$n:] else [] end), exit: $exit, seconds: $s}' \
+  --args "${test_files[@]+"${test_files[@]}"}" "${other_files[@]+"${other_files[@]}"}")
+
+result=$(jq -c --argjson invocation "$invocation_classes" --argjson revert "$revert" --arg fails "$fails_class" \
+  --arg vacuous "$vacuous_class" --arg smoke "$smoke_name" '
+  [(.[] | $invocation[.branch_exit | tostring] as $class
+     | if $class then {verdict: "ERROR", class: $class, command: .name}
+       elif .base_exit == 0 and .branch_exit != 0 then {verdict: "FAIL", class: $fails, command: .name} else empty end),
+   (if $revert.exit == 0 then {verdict: "FAIL", class: $vacuous, command: $smoke} else empty end)] as $findings
+  | {verdict: (if any($findings[]; .verdict == "ERROR") then "ERROR" elif $findings != [] then "FAIL" else "PASS" end),
+     commands: ., revert_check: $revert, findings: $findings}' <<<"$results")
 verdict=$(jq -r .verdict <<<"$result")
 audit=$("$here/audit-line" "$stage" --model script --effort script 2>&1) || unavailable "$audit"
 body=$(jq -r --arg header "## [stage:$stage] $verdict" --arg base "$base_name" --arg bsha "$base_sha" \
-  --arg hsha "$branch_sha" --arg audit "$audit" --argjson timeout "$timeout_s" \
-  --argjson to "$timeout_exit" --argjson nx "$not_executable_exit" --argjson nf "$not_found_exit" '
+  --arg hsha "$branch_sha" --arg audit "$audit" --argjson timeout "$timeout_s" --arg vacuous "$vacuous_class" \
+  --arg smoke "$smoke_name" --argjson to "$timeout_exit" --argjson nx "$not_executable_exit" --argjson nf "$not_found_exit" '
   def side($e): if $e == 0 then "pass" elif $e == $to then "timeout after \($timeout) s"
     elif $e == $nx then "not executable" elif $e == $nf then "not found" else "exit \($e)" end;
-  ([.commands[] | select(.base_exit != 0) | .name]) as $already
+  ([.commands[] | select(.base_exit != 0) | .name]) as $already | .revert_check as $r
+  | (.commands | map({key: .name, value: .}) | from_entries) as $by_name
   | [$header, "", "Base: `\($base)` at \($bsha); branch at \($hsha).", "",
      "| command | base | branch | seconds |", "|---|---|---|---|",
      (.commands[] | "| `\(.name)` | \(side(.base_exit)) | \(side(.branch_exit)) | \(.seconds) |"), "",
      (if $already == [] then empty else "Already failing on base, not a FAIL: \($already | join(", ")).", "" end),
+     (if $r.ran then "Revert check: ran; \($r.reverted | length) changed file(s) reverted, \($r.test_files | length) test file(s) kept; \($smoke) \(side($r.exit)) in \($r.seconds) s."
+      else "Revert check: skipped, \($r.reason)." end), "",
+     (.findings[] | (if .class == $vacuous then "\(.verdict) `\(.command)`: passes with the changes other than tests reverted."
+        else $by_name[.command] as $c | "\(.verdict) `\(.command)`: \(side($c.base_exit)) on base, \(side($c.branch_exit)) on the branch." end),
+        "recurrence: tester/\(.class)"),
+     (if .findings == [] then empty else "" end),
      $audit] | join("\n")' <<<"$result")
 (cd "$repo" && gh issue comment "$issue" --body "$body" >/dev/null 2>&1) || unavailable "comment not posted on issue $issue"
 printf '%s\n' "$result"

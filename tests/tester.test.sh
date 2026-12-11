@@ -36,26 +36,62 @@ expect() {
 
 commit() { git -C "$1" add -A && git -C "$1" -c user.name=Fixture -c user.email=noreply@example.com commit --quiet --allow-empty -m "$2"; }
 
-# Usage: fixture <name> <base-smoke> <branch-smoke> [<linter>]; a repository at $work/<name>/repo
-# whose ./smoke runs <base-smoke> on dev and <branch-smoke> on the checked-out branch, a run in
-# $work/<name>/run.json on its config-check output, and an empty stub issue in $work/<name>.
-fixture() {
-  local dir=$work/$1 repo=$work/$1/repo
+# Usage: write <name> <path> <line>...; writes the lines as an executable file in the fixture <name>.
+write() {
+  local file=$work/$1/repo/$2
+  mkdir -p "${file%/*}"
+  shift 2
+  printf '%s\n' "$@" >"$file"
+  chmod +x "$file"
+}
+
+# Usage: base_repo <name> <base-smoke> [<linter>]; a repository at $work/<name>/repo whose ./smoke
+# runs <base-smoke>, left uncommitted on dev.
+base_repo() {
+  local repo=$work/$1/repo
   mkdir -p "$repo"
   git -C "$repo" init --quiet -b "$base"
-  jq --arg linter "${4:-}" '.syntax_check = "./check" | .smoke_test = "./smoke" | .linter = $linter' \
+  jq --arg linter "${3:-}" '.syntax_check = "./check" | .smoke_test = "./smoke" | .linter = $linter' \
     "$root/stagecrew.json" >"$repo/stagecrew.json"
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/check"
-  printf '#!/usr/bin/env bash\n%s\n' "$2" >"$repo/smoke"
-  chmod +x "$repo/check" "$repo/smoke"
-  commit "$repo" base
-  git -C "$repo" checkout --quiet -b "feature/case-$issue"
-  printf '#!/usr/bin/env bash\n%s\n' "$3" >"$repo/smoke"
-  commit "$repo" branch
-  "$root/scripts/config-check" "$repo" >"$dir/config.json"
+  write "$1" check '#!/usr/bin/env bash' 'exit 0'
+  write "$1" smoke '#!/usr/bin/env bash' "$2"
+}
+
+# Usage: on_branch <name>; commits dev and checks out the feature branch.
+on_branch() {
+  commit "$work/$1/repo" base
+  git -C "$work/$1/repo" checkout --quiet -b "feature/case-$issue"
+}
+
+# Usage: finish <name>; commits the branch, then a run in $work/<name>/run.json on its config-check
+# output and an empty stub issue in $work/<name>.
+finish() {
+  local dir=$work/$1
+  commit "$dir/repo" branch
+  "$root/scripts/config-check" "$dir/repo" >"$dir/config.json"
   STAGECREW_TMP_DIR=$dir STAGECREW_NOW=1000 "$root/scripts/run-state" init "$issue" --config "$dir/config.json" >/dev/null
   echo '{"labels": [], "comments": []}' >"$dir/issue.json"
   export GH_STUB_DIR=$dir
+}
+
+# Usage: fixture <name> <base-smoke> <branch-smoke> [<linter>]; ./smoke runs <base-smoke> on dev and
+# <branch-smoke> on the branch.
+fixture() {
+  base_repo "$1" "$2" "${4:-}"
+  on_branch "$1"
+  write "$1" smoke '#!/usr/bin/env bash' "$3"
+  finish "$1"
+}
+
+# Usage: value_fixture <name> <test-line>; ./smoke runs every tests/*.test.sh, and the branch changes
+# ./value from printing 1 to printing 2 and adds tests/value.test.sh running <test-line>.
+value_fixture() {
+  base_repo "$1" 'shopt -s nullglob; for t in tests/*.test.sh; do bash "$t" || exit 1; done'
+  write "$1" value '#!/usr/bin/env bash' 'echo 1'
+  on_branch "$1"
+  write "$1" value '#!/usr/bin/env bash' 'echo 2'
+  write "$1" tests/value.test.sh '#!/usr/bin/env bash' "$2"
+  finish "$1"
 }
 
 # Usage: tester_on <name> <want-exit>; scripts/tester on the fixture <name>.
@@ -63,6 +99,31 @@ tester_on() { run "$1" "$2" "$tester" "$work/$1/repo" --run "$work/$1/run.json" 
 comment() { jq -r '.comments | last | .body // ""' "$GH_STUB_DIR/issue.json"; }
 posts() { { cat "$GH_STUB_DIR/calls" 2>/dev/null || true; } | grep -c '^issue comment' || true; }
 smoke() { jq -c '.commands[] | select(.name == "smoke_test") | [.base_exit, .branch_exit]' <<<"$out"; }
+classes=$(sed -n 's/^#   <class> from this list: //p' "$tester")
+seen_classes=()
+
+# Usage: recurrence <name>; every FAIL or ERROR line of the last comment is followed by a recurrence
+# line with a class from the header of scripts/tester, and a PASS comment carries none.
+recurrence() {
+  local -a lines
+  local i class found=0
+  mapfile -t lines < <(comment)
+  for ((i = 0; i < ${#lines[@]}; i++)); do
+    [[ ${lines[i]} =~ ^(FAIL|ERROR)\  ]] || continue
+    found=$((found + 1))
+    class=${lines[i + 1]#recurrence: tester/}
+    if [[ ${lines[i + 1]} == "recurrence: tester/$class" && " $classes " == *" $class "* ]]; then
+      seen_classes+=("$class")
+    else
+      fail "$1: no recurrence line from the header list after: ${lines[i]}"
+    fi
+  done
+  if [ "$(jq -r .verdict <<<"$out")" = PASS ]; then
+    ! comment | grep -q '^recurrence:' || fail "$1: a PASS comment carries a recurrence line"
+  else
+    [ "$found" -gt 0 ] || fail "$1: no FAIL or ERROR line in the comment: $(comment)"
+  fi
+}
 
 fixture broken "$passing" "$failing"
 tester_on broken 1
@@ -73,6 +134,8 @@ expect "broken: seconds" '[.commands[].seconds | type]' '["number","number"]'
 [ "$(comment | tail -1)" = "$audit" ] || fail "broken: last line is not the audit line: $(comment | tail -1)"
 [[ $audit == "model: script, effort: script, stage: tester" ]] || fail "audit line does not name script: $audit"
 [ "$(git -C "$work/broken/repo" worktree list | wc -l)" -eq 1 ] || fail "broken: throwaway worktree left behind"
+recurrence broken
+expect "broken: finding" .findings '[{"verdict":"FAIL","class":"command-fails","command":"smoke_test"}]'
 
 fixture already "$failing" "$failing"
 tester_on already 0
@@ -85,6 +148,10 @@ fixture clean "$passing" "$passing" ./check
 tester_on clean 0
 expect "clean: verdict and commands" '[.verdict, [.commands[].name]]' '["PASS",["syntax_check","linter","smoke_test"]]'
 ! comment | grep -q 'Already failing' || fail "clean: records a base failure: $(comment)"
+recurrence clean
+expect "no test change: revert check skipped" '.revert_check | [.ran, .reason, .test_files, .exit]' \
+  '[false,"the branch changes no test file",[],null]'
+comment | grep -qx 'Revert check: skipped, the branch changes no test file.' || fail "no test change: skip not in the comment: $(comment)"
 
 fixture fixed "$failing" "$passing"
 tester_on fixed 0
@@ -96,6 +163,7 @@ expect "missing command: verdict" .verdict '"ERROR"'
 [ "$(smoke)" = "[127,127]" ] || fail "missing command: smoke exits are $(smoke), want [127,127]"
 [ "$(comment | head -1)" = "## [stage:tester] ERROR" ] || fail "missing command: header: $(comment | head -1)"
 [ "$(comment | tail -1)" = "$audit" ] || fail "missing command: last line is not the audit line"
+recurrence missing
 
 fixture missing-on-branch "$passing" no-such-command-anywhere
 tester_on missing-on-branch 2
@@ -105,6 +173,7 @@ fixture slow "$passing" 'sleep 30'
 STAGECREW_TESTER_TIMEOUT_S=1 tester_on slow 2
 expect "timeout: verdict" .verdict '"ERROR"'
 comment | grep -qF 'timeout after 1 s' || fail "timeout: not named in the comment: $(comment)"
+recurrence slow
 
 # The sleep outlasts the 1 s timeout plus the 10 s kill grace of scripts/tester by one second, so
 # the run ignores TERM and is killed.
@@ -119,6 +188,55 @@ fixture killed "$passing" 'kill -KILL $$'
 STAGECREW_TESTER_TIMEOUT_S=5 tester_on killed 1
 expect "killed before the timeout: verdict" .verdict '"FAIL"'
 [ "$(smoke)" = "[0,137]" ] || fail "killed before the timeout: smoke exits are $(smoke), want [0,137]"
+
+base_repo noexec "$passing"
+on_branch noexec
+chmod -x "$work/noexec/repo/smoke"
+finish noexec
+tester_on noexec 2
+expect "not executable: finding" '.findings | map(.class)' '["not-executable"]'
+recurrence noexec
+
+value_fixture proves '[ "$(./value)" = 2 ]'
+tester_on proves 0
+expect "revert fails the new test: PASS" .verdict '"PASS"'
+expect "revert fails the new test: evidence" '.revert_check | [.ran, .reason, .test_files, .reverted, .exit != 0]' \
+  '[true,null,["tests/value.test.sh"],["value"],true]'
+comment | grep -q '^Revert check: ran; 1 changed file(s) reverted, 1 test file(s) kept; smoke_test exit 1 in ' \
+  || fail "revert fails the new test: not in the comment: $(comment)"
+recurrence proves
+[ "$(git -C "$work/proves/repo" worktree list | wc -l)" -eq 1 ] || fail "proves: revert worktree left behind"
+jq -e 'has("test_globs") | not' "$work/proves/repo/stagecrew.json" >/dev/null || fail "proves: the fixture declares test_globs"
+
+value_fixture vacuous '[ -x ./value ]'
+tester_on vacuous 1
+expect "revert passes the new test: FAIL" '[.verdict, .revert_check.ran, .revert_check.exit]' '["FAIL",true,0]'
+expect "revert passes the new test: finding" .findings '[{"verdict":"FAIL","class":"tests-pass-without-change","command":"smoke_test"}]'
+recurrence vacuous
+
+base_repo test-only 'shopt -s nullglob; for t in tests/*.test.sh; do bash "$t" || exit 1; done'
+on_branch test-only
+write test-only tests/more.test.sh '#!/usr/bin/env bash' 'exit 0'
+finish test-only
+tester_on test-only 0
+expect "test-only change: skipped" '.revert_check | [.ran, .reason, .test_files]' \
+  '[false,"the branch changes no file other than tests",["tests/more.test.sh"]]'
+
+value_fixture red-branch 'exit 1'
+tester_on red-branch 1
+expect "failing branch: revert skipped" '.revert_check | [.ran, .reason]' '[false,"smoke_test fails on the branch"]'
+
+base_repo derive "$passing"
+on_branch derive
+for path in tests/a.test.sh src/b_test.go test_c.py src/d.sh; do write derive "$path" '# fixture'; done
+finish derive
+tester_on derive 1
+expect "derived test files" '.revert_check | [.test_files, .reverted]' \
+  '[["src/b_test.go","test_c.py","tests/a.test.sh"],["src/d.sh"]]'
+
+for class in $classes; do
+  [[ " ${seen_classes[*]} " == *" $class "* ]] || fail "recurrence class $class not seen in any comment"
+done
 
 fixture remote "$passing" "$failing"
 git clone --quiet "$work/remote/repo" "$work/remote/clone"
