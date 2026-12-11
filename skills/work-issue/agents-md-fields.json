@@ -23,7 +23,6 @@
     { "name": "hard_gates", "mandatory": false, "type": "string_list", "default": [] },
     { "name": "default_oos", "mandatory": false, "type": "string_list", "default": [] },
     { "name": "ac_templates", "mandatory": false, "type": "string_list", "default": [] },
-    { "name": "test_globs", "mandatory": false, "type": "string_list", "default": [] },
     { "name": "efforts.validator", "mandatory": false, "type": "effort", "default": null },
     { "name": "efforts.implementer", "mandatory": false, "type": "effort", "default": null },
     { "name": "efforts.tester", "mandatory": false, "type": "effort", "default": null },

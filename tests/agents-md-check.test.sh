@@ -81,7 +81,7 @@ complete=(
   "    critic: fable"
   "  efforts:"
   "    critic: max"
-  "  test_globs: [\"tests/*.sh\"]"
+  "  deploy_command: \"make deploy\""
   "---"
   "# Example"
 )
@@ -90,15 +90,16 @@ run "this repository" 0 "$check_script" "$root"
 expect "this repository: stages" .stages \
   '{"validator":{"model":"sonnet","effort":"medium"},"implementer":{"model":"opus","effort":"high"},"tester":{"model":"sonnet","effort":"medium"},"critic":{"model":"opus","effort":"high"}}'
 expect "this repository: nothing missing" '[.missing, .invalid]' '[[],[]]'
+expect "this repository: key outside the schema not resolved" '.standards | has("test_globs")' false
 
 dir=$(fixture complete "${complete[@]}")
 run "complete" 0 "$check_script" "$dir"
 expect "complete: stages" .stages \
   '{"validator":{"model":"haiku","effort":null},"implementer":{"model":"opus","effort":null},"tester":{"model":"sonnet","effort":null},"critic":{"model":"fable","effort":"max"}}'
 expect "complete: empty mandatory string is set" .standards.smoke_test '""'
-expect "complete: set optional field" .standards.test_globs '["tests/*.sh"]'
-expect "complete: defaults" '.standards | [.deploy_command, .linter, .docs_command, .hard_gates, .default_oos, .ac_templates, .revise_cap, .wallclock_min]' \
-  '["","","",[],[],[],3,240]'
+expect "complete: set optional field" .standards.deploy_command '"make deploy"'
+expect "complete: defaults" '.standards | [.linter, .docs_command, .hard_gates, .default_oos, .ac_templates, .revise_cap, .wallclock_min]' \
+  '["","",[],[],[],3,240]'
 expect "complete: identity" .standards.commit_identity '{"name":"Example Author","email":"12345+example@users.noreply.github.com"}'
 
 mapfile -t lines < <(edited "  pr_base: main" "" "    tester: sonnet" "")
@@ -108,7 +109,7 @@ expect "two missing: both named" .missing '["pr_base","models.tester"]'
 expect "two missing: no standards" '[.standards, .stages, .invalid]' '[null,null,[]]'
 
 mapfile -t lines < <(edited "    critic: fable" "    critic: gpt" "    critic: max" "    critic: extreme" \
-  "  test_globs: [\"tests/*.sh\"]" $'  revise_cap: 0\n  hard_gates: "one gate"')
+  "  deploy_command: \"make deploy\"" $'  revise_cap: 0\n  hard_gates: "one gate"')
 dir=$(fixture invalid "${lines[@]}")
 run "invalid values" 2 "$check_script" "$dir"
 expect "invalid: every field named" '.invalid | map(.field)' '["models.critic","hard_gates","efforts.critic","revise_cap"]'
