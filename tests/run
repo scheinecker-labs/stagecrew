@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Usage: tests/run
+# Runs every tests/**/*.test.sh. Exit: 0 all passed, 1 a test failed.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+passed=0 failed=0
+while IFS= read -r t; do
+  if bash "$t"; then passed=$((passed + 1)); else echo "FAIL $t"; failed=$((failed + 1)); fi
+done < <(find tests -name '*.test.sh' | sort)
+echo "tests: $passed passed, $failed failed"
+[ "$failed" -eq 0 ]

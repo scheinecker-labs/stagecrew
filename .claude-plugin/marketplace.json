@@ -1,0 +1,14 @@
+{
+  "name": "stagecrew",
+  "owner": {
+    "name": "Dominik Scheinecker"
+  },
+  "plugins": [
+    {
+      "name": "stagecrew",
+      "source": ".",
+      "description": "Claude Code plugin that takes a GitHub issue to a reviewed, tested, merged pull request.",
+      "default": true
+    }
+  ]
+}
