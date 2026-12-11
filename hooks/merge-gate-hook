@@ -1,26 +1,32 @@
 #!/usr/bin/env bash
 # Usage: hooks/merge-gate-hook < <PreToolUse event JSON>
 # Denies a Bash call that runs `gh pr merge` or a `gh api` pull-request merge unless scripts/merge-gate
-#   passes for every PR the call merges, and denies a call it cannot check.
+#   passes for every PR the call merges, and denies a branch merge and a call it cannot check.
+# It catches an accidental merge; scripts/merge-gate before the Closer and the token's scope are the
+#   gate. Known limits, best effort only: a body read from a file or stdin, eval, bash -c, sh -c, and
+#   a script that calls gh itself.
 # Exit: 0 allowed; 2 denied, the reason on stderr.
 set -euo pipefail
 LC_ALL=C
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 gate=$here/../scripts/merge-gate
-merge_call='(^|[^[:alnum:]_.-])gh[[:space:]]+(pr[[:space:]]+merge|api)([[:space:]]|$)'
-graphql_merge='mergePullRequest|enablePullRequestAutoMerge'
+merge_call='(^|[^[:alnum:]_.-])gh[^[:alnum:]_.-].*(merge|api)'
+graphql_merge='mergepullrequest|enablepullrequestautomerge|mergebranch|enqueuepullrequest'
 assignment='^[A-Za-z_][A-Za-z0-9_]*='
 sep=$'\x1f'
 reading_commands=' cat tee git gh grep head tail wc sort jq '
 interpreters=' bash sh zsh dash ksh eval source . '
 script_runners=' python python3 node perl ruby ssh su '
 work='' ret=() ret_docs=()
+tmp_prefix=${TMPDIR:-/tmp}
+tmp_prefix=${tmp_prefix%/}/tmp.
 
 deny() { echo "stagecrew merge gate: $1" >&2; exit 2; }
-# Any other non-zero exit would let the call through, so it becomes a deny.
+# Any other non-zero exit would let the call through, so it becomes a deny. Only a mktemp directory
+# is removed.
 finish() {
   local rc=$?
-  [ -z "$work" ] || rm -rf "$work"
+  [[ $work != "$tmp_prefix"?* || ! -d $work ]] || rm -rf "$work"
   [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || echo "stagecrew merge gate: the hook failed (exit $rc); denied" >&2
   [ "$rc" -eq 0 ] || exit 2
 }
@@ -28,21 +34,23 @@ trap finish EXIT
 
 input=$(cat)
 if ! command -v jq >/dev/null 2>&1; then
-  grep -Eq 'gh[[:space:]]+(pr[[:space:]]+merge|api)' <<<"${input//[\"\'\\]/}" && deny "jq not found; cannot check a merge call"
+  [[ ! $input =~ gh.*(merge|api) ]] || deny "jq not found; cannot check a merge call"
   exit 0
 fi
 cmd=$(jq -r '.tool_input.command // empty' <<<"$input")
 cmd=${cmd//$'\\\n'/}
 dir=$(jq -r '.cwd // empty' <<<"$input")
 # Quotes and backslashes are dropped first, so "gh" pr merge is still seen.
-grep -Eq "$merge_call" <<<"${cmd//[\"\'\\]/}" || exit 0
+plain=${cmd//[\"\'\\]/}
+[[ $plain =~ $merge_call ]] || exit 0
 dir=${dir:-$PWD} dir_known=1
 
 # The parser. parse <stop> [<quote>] reads $src from $pos up to the unquoted <stop> (')', '`', or ''
 # for the end) and sets ret to its words, unexpanded, with $sep between commands; the tokens of a
 # substitution follow its command. A heredoc body is skipped only when every command of its pipeline
 # reads it and its end line is found; ret_docs passes such bodies up to the enclosing pipeline.
-tokenize() { local src=$1 pos=0; parse '' "${2:-}"; }
+# Usage: tokenize <text> [<quote>] [<comments>]; a # comment is skipped only in the call's own text.
+tokenize() { local src=$1 pos=0 comments=${3:-0}; parse '' "${2:-}"; }
 scan_text() { tokenize "$1"; later+=("${ret[@]}" "$sep"); }
 add_doc() { d_strip+=("$1") d_delim+=("$2") d_body+=("$3") d_state+=("$4") d_found+=("$5") d_quoted+=("$6") d_reads+=(''); }
 
@@ -187,6 +195,9 @@ parse() {
           ';') boundary 1 0 ;;
           ' ' | $'\t') flush ;;
           $'\n') newline ;;
+          '#')
+            if [ "$have$comments" = 01 ]; then c=${src:pos}; c=${c%%$'\n'*}; pos=$((pos + ${#c} - 1))
+            else cur+=$c have=1; fi ;;
           \\) pos=$((pos + 1)); cur+=${src:pos:1} have=1 ;;
           *) cur+=$c have=1 ;;
         esac ;;
@@ -199,7 +210,7 @@ parse() {
   decide
   ret=("${toks[@]}" "$sep" "${later[@]}") ret_docs=("${up_docs[@]}")
 }
-tokenize "$cmd"
+tokenize "$cmd" '' 1
 tokens=("${ret[@]}")
 
 # Usage: gate <repo> <pr>; returns when scripts/merge-gate passes, denies otherwise.
@@ -235,25 +246,77 @@ pr_merge() {
   gate "${view% *}" "${view##* }"
 }
 
-# Usage: api_merge <arg>...; the arguments after `gh api`.
+api_opt() {
+  case $1 in
+    --input) bodies+=("$2") ;;
+    -f|-F|--field|--raw-field) [[ $2 != *=@* ]] || bodies+=("${2#*=@}") ;;
+  esac
+}
+
+# Usage: api_merge <arg>...; the arguments after `gh api`. Only the endpoint names the call.
 api_merge() {
-  local arg prev='' graphql=0 body='' file
-  for arg in "$@"; do
-    [[ ! $arg =~ $graphql_merge ]] || deny "a GraphQL merge cannot be checked; merge with gh pr merge"
-    [[ ! $arg =~ (^|/)graphql$ ]] || graphql=1
-    case $prev in --input) body=$arg ;; -F|-f|--field|--raw-field) [[ $arg != *=@* ]] || body=${arg#*=@} ;; esac
-    case $arg in --input=*) body=${arg#--input=} ;; -[Ff]?*=@*|--field=*=@*|--raw-field=*=@*) body=${arg#*=@} ;; esac
-    prev=$arg
-    [[ $arg =~ (^|/)repos/.+/pulls/.+/merge/?(\?.*)?$ ]] || continue
-    [[ $arg =~ ^(https?://[^/]+)?/?repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pulls/([1-9][0-9]*)/merge/?(\?.*)?$ ]] \
-      || deny "cannot tell which PR this merges: gh api $arg"
-    gate "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+  local a e seg prev='' graphql=0
+  local -a ends=() bodies=()
+  for a in "$@"; do
+    if [ -n "$prev" ]; then api_opt "$prev" "$a"; prev=''; continue; fi
+    case $a in
+      -[XFHqpft]|--method|--hostname|--input|--field|--raw-field|--header|--jq|--template|--preview|--cache) prev=$a ;;
+      --*=*) api_opt "${a%%=*}" "${a#*=}" ;;
+      -[fF]?*) api_opt "${a:0:2}" "${a:2}" ;;
+      -?*) ;;
+      *) ends+=("$a") ;;
+    esac
   done
-  # A GraphQL body read from stdin or a file is checked in the call's text and in the file.
-  [ "$graphql" -eq 1 ] && [ -n "$body" ] || return 0
-  case $body in -) file=/dev/null ;; /*) file=$body ;; *) file=$dir/$body ;; esac
-  [[ ! $cmd =~ $graphql_merge ]] && ! grep -Eqs "$graphql_merge" "$file" \
-    || deny "a GraphQL merge cannot be checked; merge with gh pr merge"
+  for e in "${ends[@]}"; do
+    a=${e,,} a=${a%%[?#]*} a=${a%/} seg=${a##*/}
+    case $seg in
+      graphql) graphql=1 ;;
+      merges) deny "a branch merge has no PR to check: gh api $e" ;;
+      merge)
+        [[ $a =~ ^(https?://[^/]+)?/?repos/([a-z0-9_.-]+/[a-z0-9_.-]+)/pulls/([1-9][0-9]*)/merge$ ]] \
+          || deny "cannot tell which PR this merges: gh api $e"
+        gate "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" ;;
+    esac
+  done
+  [ "$graphql" -eq 0 ] || graphql_check "${bodies[@]}"
+}
+
+# Usage: graphql_check <body>...; denies a merge mutation in the call's text or in a body file.
+graphql_check() {
+  local b
+  [[ ! ${cmd,,} =~ $graphql_merge ]] || deny "a GraphQL merge cannot be checked; merge with gh pr merge"
+  for b in "$@"; do
+    case $b in -) continue ;; /*) ;; *) b=$dir/$b ;; esac
+    ! grep -Eqsi "$graphql_merge" "$b" || deny "a GraphQL merge cannot be checked; merge with gh pr merge"
+  done
+}
+
+# Usage: gh_call <is-command-word> <arg>...; the arguments after gh. Cobra takes the command from the
+# words that are not flags, and a flag without = may take the next word: a word that matters counts.
+gh_call() {
+  local word=$1 a take=0 i gi=-1 si=-1
+  local -a args=("${@:2}") path=() rest=()
+  for ((i = 0; i < ${#args[@]} && ${#path[@]} < 2; i++)); do
+    a=${args[i]}
+    case $a in
+      -R|--repo) take=2 ;;
+      -h|--help|--version|--*=*|-|--) take=0 ;;
+      --*|-?) take=1 ;;
+      -*) take=0 ;;
+      *)
+        if [ "$take" -eq 2 ] || { [ "$take" -eq 1 ] && [[ ! $a =~ ^(pr|merge|api)$ ]]; }; then
+          take=0
+          continue
+        fi
+        [ "$gi" -lt 0 ] && gi=$i || si=$i
+        path+=("$a") take=0 ;;
+    esac
+  done
+  for ((i = 0; i < ${#args[@]}; i++)); do [ "$i" -eq "$gi" ] || [ "$i" -eq "$si" ] || rest+=("${args[i]}"); done
+  case ${path[0]:-} in
+    pr) [ "${path[1]:-}" != merge ] || pr_merge "$word" "${rest[@]}" ;;
+    api) api_merge "${args[@]:0:gi}" "${args[@]:gi+1}" ;;
+  esac
 }
 
 at_word=1
@@ -289,9 +352,7 @@ for ((k = 0; k < ${#tokens[@]}; k++)); do
     tokens+=("$sep" "${ret[@]}")
     k=$((j - 1))
   elif [[ $t == gh || $t == */gh ]]; then
-    if [ "${args[0]:-} ${args[1]:-}" = "pr merge" ]; then pr_merge "$word" "${args[@]:2}"
-    elif [ "${args[0]:-}" = api ]; then api_merge "${args[@]:1}"
-    fi
+    gh_call "$word" "${args[@]}"
     k=$((j - 1))
   fi
 done

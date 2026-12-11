@@ -346,7 +346,37 @@ A
 bash <<'B'
 gh pr merge 6
 B
+---
+gh pr -R example/project merge 6
+---
+gh pr --repo=example/project merge 6
+---
+gh pr -Rexample/project merge 6
+---
+gh pr --repo example/project merge 6
+---
+gh -R example/project pr merge 6
+---
+gh pr --squash=true merge 6
+---
+gh pr --admin merge 6
+---
+gh --verbose pr merge 6
+---
+gh pr -b "a body" --subject x merge 6
+---
+tee >(bash) <<< "gh pr merge 6"
+---
+bash -c "true \# ; gh pr merge 6"
+---
+tests/run # a comment ends with its line
+gh pr merge 6
 CASES
+: >"$GH_STUB_DIR/calls"
+event "gh pr -R $repo merge 6"
+run "hook: repository before the subcommand" 2 "$hook"
+grep -qx "pr view 6 --repo $repo --json number,url" "$GH_STUB_DIR/calls" \
+  || fail "hook: repository before the subcommand: calls $(<"$GH_STUB_DIR/calls")"
 
 # What the hook cannot resolve from the text is denied.
 hook_cases 2 "cannot check what" <<'CASES'
@@ -365,6 +395,31 @@ EOF
 c='gh pr merge 6'; bash -c "$c"
 ---
 source <(echo "gh pr merge 6")
+CASES
+
+# A branch merge names no PR to check.
+hook_cases 2 "a branch merge has no PR to check" <<'CASES'
+gh api repos/example/project/merges -f base=dev -f head=feature/x
+---
+gh api -X POST /repos/example/project/merges/ -f base=dev -f head=feature/x
+---
+gh api --method=POST 'https://api.github.com/repos/example/project/merges?x=1' --input body.json
+---
+gh api -XPOST REPOS/Example/Project/Merges -f base=dev
+CASES
+
+# Inline merge mutations, and a body file named by an attached flag.
+printf '%s\n' '{"query": "mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"}' >"$work/m.json"
+hook_cases 2 "a GraphQL merge cannot be checked" <<'CASES'
+gh api graphql -f query='mutation { mergeBranch(input: {repositoryId: "x", base: "dev", head: "f"}) { clientMutationId } }'
+---
+gh api /graphql -f query='mutation { MERGEBRANCH(input: {}) { clientMutationId } }'
+---
+gh api https://api.github.com/graphql -f query='mutation { enqueuePullRequest(input: {pullRequestId: "x"}) { clientMutationId } }'
+---
+gh api graphql -Fquery=@m.json
+---
+gh api graphql --input=m.json
 CASES
 hook_cases 2 "cannot tell which PR this merges" <<'CASES'
 gh pr merge "$(gh pr list --json number --jq '.[0].number')"
@@ -419,6 +474,22 @@ EOF
 gh api graphql -F query=@- <<'EOF'
 query { viewer { login } }
 EOF
+---
+gh pr -R example/project comment 6 --body "merge 6 once approved"
+---
+gh -R example/project pr list --search "merge"
+---
+gh api repos/example/project/issues/9/comments -f body='The hook denies mergePullRequest calls'
+---
+gh api repos/example/project/issues/9/comments -f body='Branch merges through /merges and mergeBranch are denied'
+---
+gh api "repos/$repo/pulls/$n"
+---
+gh api -X POST "repos/$repo/issues/9/comments" -f body="merge after approval"
+---
+gh api graphql -f query='query($owner: String!) { repository(owner: $owner, name: "x") { mergeCommitAllowed } }' -F owner=example
+---
+tests/run  # then gh pr merge 6 once approved
 CASES
 
 # A GraphQL merge read from stdin or a file, and a REST merge with a query string.
@@ -449,6 +520,8 @@ event "gh api -X PUT 'repos/$repo/pulls/5/merge?merge_method=squash'"
 run "hook: api merge with a query string passing" 0 "$hook"
 event "out=\"\$(gh pr merge 5 --squash)\""
 run "hook: quoted merge passing" 0 "$hook"
+event "gh pr --repo=$repo merge 5 --squash"
+run "hook: repository before the subcommand passing" 0 "$hook"
 : >"$GH_STUB_DIR/calls"
 event "gh pr merge 5 --squash --body \"\$(cat <<'EOF'${nl}feat: x \"y\"${nl}EOF${nl})\" -R $repo"
 run "hook: arguments after a substitution" 0 "$hook"
@@ -478,6 +551,18 @@ TMPDIR=$work/no-such-dir run "hook: mktemp fails" 2 "$hook"
 says "hook: mktemp fails" "cannot create a temporary directory"
 run "hook: gate unavailable" 2 env GH_STUB_DIR="$work/usage" "$hook"
 says "hook: gate unavailable" "merge-gate: unavailable"
+
+# The hook removes its own mktemp directory and nothing else.
+mkdir -p "$work/tmp" "$work/keep" "$work/bin"
+printf '#!/usr/bin/env bash\necho "%s"\n' "$work/keep" >"$work/bin/mktemp"
+chmod +x "$work/bin/mktemp"
+event "gh api -X PUT repos/$repo/pulls/6/merge"
+TMPDIR=$work/tmp run "hook: own directory removed" 2 "$hook"
+says "hook: own directory removed" "PR 6 in $repo: merge-gate: refused"
+[ -z "$(ls -A "$work/tmp")" ] || fail "hook: own directory removed: left $(ls -A "$work/tmp")"
+PATH=$work/bin:$PATH TMPDIR=$work/tmp run "hook: other directory kept" 2 "$hook"
+says "hook: other directory kept" "PR 6 in $repo: merge-gate: refused"
+[ -d "$work/keep" ] || fail "hook: other directory kept: $work/keep was removed"
 
 if [ "$failures" -gt 0 ]; then
   echo "merge-gate: $failures failed"
