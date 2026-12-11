@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Usage: tests/render-brief.test.sh
+# Renders the stage briefs of this repository with scripts/render-brief from a run that
+# scripts/run-state keeps on the scripts/config-check output, and fixture briefs in a copy of the
+# script and its schema.
+# Exit: 0 all passed, 1 a case failed.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+render=$root/scripts/render-brief
+fields=$root/skills/work-issue/config-fields.json
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+failures=0
+issue=5
+max_brief_bytes=5120
+sets=(--set slug=example/project --set branch=feature/parser-5 --set worktree=/tmp/example-worktree)
+
+fail() { echo "not ok: $*"; failures=$((failures + 1)); }
+
+# Usage: run <name> <want-exit> <command>...; leaves stdout in $out and stderr in $err.
+run() {
+  local name=$1 want=$2 rc=0
+  shift 2
+  "$@" >"$work/stdout" 2>"$work/stderr" || rc=$?
+  out=$(<"$work/stdout") err=$(<"$work/stderr")
+  [ "$rc" -eq "$want" ] || fail "$name: exit $rc, want $want; stdout: $out; stderr: $err"
+}
+
+# Usage: expect <name> <jq-filter> <want>; the filter on the last stdout must print <want> (compact).
+expect() {
+  local got
+  got=$(jq -c "$2" <<<"$out" 2>/dev/null) || got="not JSON: $out"
+  [ "$got" = "$3" ] || fail "$1: $2 is $got, want $3"
+}
+
+# Usage: new_run <name> <stagecrew.json>; a run started on the config-check output of <stagecrew.json>,
+# leaving the run in $work/<name>/run.json and the config in $work/<name>/config.json.
+new_run() {
+  mkdir -p "$work/$1/repo"
+  cp -f "$2" "$work/$1/repo/stagecrew.json"
+  "$root/scripts/config-check" "$work/$1/repo" >"$work/$1/config.json"
+  STAGECREW_TMP_DIR=$work/$1 STAGECREW_NOW=1000 "$root/scripts/run-state" init "$issue" \
+    --config "$work/$1/config.json" >/dev/null
+}
+
+new_run repo "$root/stagecrew.json"
+for stage in validator implementer critic; do
+  brief=$root/skills/work-issue/stages/$stage.md
+  [ "$(wc -c <"$brief")" -le "$max_brief_bytes" ] || fail "$stage: brief over $max_brief_bytes bytes"
+  grep -q 'Only a safety or permission refusal stops you' "$brief" || fail "$stage: no refusal rule"
+  grep -q 'never with `sleep`' "$brief" || fail "$stage: no rule against sleep"
+  run "$stage: render" 0 "$render" --stage "$stage" --run "$work/repo/run.json" --config "$work/repo/config.json" \
+    --out "$work/out" "${sets[@]}"
+  expect "$stage: path" .path "\"$work/out/$stage-round-1.md\""
+  expect "$stage: model and effort from stagecrew.json" '[.model, .effort]' \
+    "$(jq -c --arg st "$stage" '[.models[$st], .efforts[$st]]' "$root/stagecrew.json")"
+  rendered=$work/out/$stage-round-1.md
+  [ -f "$rendered" ] || { fail "$stage: no rendered file"; continue; }
+  ! grep -q '{{' "$rendered" || fail "$stage: {{ left in the output: $(grep -n '{{' "$rendered")"
+  ! grep -q 'placeholders:' "$rendered" || fail "$stage: the placeholder line is rendered"
+  grep -q "issue #$issue in example/project" "$rendered" || fail "$stage: issue and slug not filled"
+done
+grep -q 'A loop never amends its own spec' "$root/skills/work-issue/stages/validator.md" \
+  || fail "validator: does not state that a loop never amends its own spec"
+impl=$work/out/implementer-round-1.md
+grep -qF "user.email=\"$(jq -r .commit_identity.email "$root/stagecrew.json")\"" "$impl" \
+  || fail "implementer: commit identity not filled from the config"
+grep -qF "$(jq -r .markers.implementer_summary "$fields") <one sentence" "$impl" \
+  || fail "implementer: no summary marker line"
+grep -qF "$(jq -r .markers.critic_items "$fields")" "$work/out/critic-round-1.md" || fail "critic: no items marker"
+grep -qF "$(jq -r '.loop.verdicts.critic | keys_unsorted | join(", ")' "$fields")" "$work/out/critic-round-1.md" \
+  || fail "critic: verdicts not filled from the schema"
+
+run "missing --set value" 2 "$render" --stage implementer --run "$work/repo/run.json" --config "$work/repo/config.json" \
+  --out "$work/missing" --set slug=example/project --set worktree=/tmp/example-worktree
+[[ $err == *"branch: no value"* ]] || fail "missing --set value: stderr: $err"
+[ ! -e "$work/missing" ] || fail "missing --set value: output written"
+
+printf 'Round two items.\n{{not_a_placeholder}}\n' >"$work/items.md"
+STAGECREW_TMP_DIR=$work/repo STAGECREW_NOW=1000 bash -c 'for p in validator:GO implementer:PASS tester:PASS critic:REVISE; do
+  "$0" record "${p%%:*}" "${p#*:}" >/dev/null; done' "$root/scripts/run-state"
+run "round 2 with an appended file" 0 "$render" --stage implementer --run "$work/repo/run.json" \
+  --config "$work/repo/config.json" --out "$work/out" "${sets[@]}" --append-file "$work/items.md"
+expect "round 2: path" .path "\"$work/out/implementer-round-2.md\""
+tail -n 5 "$work/out/implementer-round-2.md" >"$work/tail"
+printf -- '\n---\n\nRound two items.\n{{not_a_placeholder}}\n' | cmp -s - "$work/tail" \
+  || fail "appended file not verbatim after ---: $(cat "$work/tail")"
+grep -q '^# Implementer: issue #5 in example/project, round 2$' "$work/out/implementer-round-2.md" \
+  || fail "round 2: round not filled"
+
+jq 'del(.efforts)' "$root/stagecrew.json" >"$work/no-efforts.json"
+new_run no-efforts "$work/no-efforts.json"
+run "unset effort" 0 "$render" --stage critic --run "$work/no-efforts/run.json" \
+  --config "$work/no-efforts/config.json" --out "$work/out-no-efforts" "${sets[@]}"
+expect "unset effort from the schema" '[.model, .effort]' "[\"opus\",$(jq -c .loop.unset_effort "$fields")]"
+
+# A copy of the script and its schema, with fixture briefs in place of the real ones.
+fixture=$work/plugin
+mkdir -p "$fixture/scripts" "$fixture/skills/work-issue/stages"
+cp -f "$render" "$fixture/scripts/"
+cp -f "$fields" "$fixture/skills/work-issue/"
+# Usage: fixture_brief <name> <want-exit> <brief-text> [<stderr-part>]; renders it as the critic brief.
+fixture_brief() {
+  printf '%b' "$3" >"$fixture/skills/work-issue/stages/critic.md"
+  run "$1" "$2" "$fixture/scripts/render-brief" --stage critic --run "$work/repo/run.json" \
+    --config "$work/repo/config.json" --out "$work/out-fixture" "${sets[@]}"
+  [ -z "${4:-}" ] || [[ $err == *"$4"* ]] || fail "$1: stderr lacks '$4': $err"
+}
+fixture_brief "unknown placeholder" 2 '<!-- placeholders: issue -->\n#{{issue}} {{nonsense}}\n' \
+  "nonsense: used but not declared"
+fixture_brief "a placeholder with a value but not declared" 2 '<!-- placeholders: issue -->\n#{{issue}} {{slug}}\n' \
+  "slug: used but not declared"
+fixture_brief "declared but not used" 2 '<!-- placeholders: issue slug -->\n#{{issue}}\n' "slug: declared but not used"
+fixture_brief "declared without a value" 2 '<!-- placeholders: nonsense -->\n{{nonsense}}\n' "nonsense: no value"
+fixture_brief "malformed placeholder" 2 '<!-- placeholders: -->\n{{ issue }}\n' "not a {{name}} placeholder"
+fixture_brief "no placeholder line" 2 '#{{issue}}\n' "first line"
+[ ! -e "$work/out-fixture" ] || fail "a placeholder error wrote output"
+fixture_brief "dotted names and computed values" 0 \
+  '<!-- placeholders: commit_identity markers.critic_items stage plugin_dir issue -->\n{{commit_identity}}|{{markers.critic_items}}|{{stage}}|{{plugin_dir}}|{{issue}}\n'
+[ "$(cat "$work/out-fixture/critic-round-2.md")" = \
+  "$(jq -c .commit_identity "$root/stagecrew.json")|$(jq -r .markers.critic_items "$fields")|critic|$fixture|$issue" ] \
+  || fail "dotted names and computed values: $(cat "$work/out-fixture/critic-round-2.md")"
+fixture_brief "filled values are not scanned again" 0 '<!-- placeholders: slug -->\n{{slug}}\n'
+run "a --set value that names a placeholder" 0 "$fixture/scripts/render-brief" --stage critic --run "$work/repo/run.json" \
+  --config "$work/repo/config.json" --out "$work/out-fixture" --set 'slug={{issue}}'
+[ "$(cat "$work/out-fixture/critic-round-2.md")" = '{{issue}}' ] || fail "a filled value was scanned again"
+
+run "a dispatched stage without a brief" 3 "$fixture/scripts/render-brief" --stage tester --run "$work/repo/run.json" \
+  --config "$work/repo/config.json" --out "$work/out" "${sets[@]}"
+[[ $err == *"no brief for tester"* ]] || fail "a dispatched stage without a brief: stderr: $err"
+run "a scripted stage" 3 "$render" --stage closer --run "$work/repo/run.json" --config "$work/repo/config.json" --out "$work/out"
+run "usage" 3 "$render" --stage critic
+run "unknown argument" 3 "$render" --stage critic --run "$work/repo/run.json" --config "$work/repo/config.json" \
+  --out "$work/out" --bogus x
+run "unreadable run" 3 "$render" --stage critic --run "$work/none.json" --config "$work/repo/config.json" --out "$work/out"
+run "unreadable append file" 3 "$render" --stage critic --run "$work/repo/run.json" \
+  --config "$work/repo/config.json" --out "$work/out" --append-file "$work/none.md"
+
+[ "$failures" -eq 0 ] && echo "render-brief: all passed"
+exit $((failures > 0))
