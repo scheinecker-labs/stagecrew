@@ -19,6 +19,11 @@ work-issue:
     implementer: opus
     tester: sonnet
     critic: opus
+  efforts:
+    validator: medium
+    implementer: high
+    tester: medium
+    critic: high
   hard_gates:
     - "No direct commits to dev or main"
     - "No secrets in the repository"

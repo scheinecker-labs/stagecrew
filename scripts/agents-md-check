@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Usage: scripts/agents-md-check <repo-path>
+# Prints {standards, stages, missing, invalid} for <repo-path>/AGENTS.md; needs jq and ruby, the YAML parser.
+# Exit: 0 complete; 2 STOP, every missing and every invalid field listed; 3 unavailable (usage, no
+#   AGENTS.md, jq or the YAML parser missing), one line on stderr only.
+set -euo pipefail
+yaml_parser=ruby
+unavailable() { echo "agents-md-check: unavailable: $1" >&2; exit 3; }
+[ "$#" -eq 1 ] || unavailable "usage: agents-md-check <repo-path>"
+case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
+fields=$here/../skills/work-issue/agents-md-fields.json
+agents=$1/AGENTS.md
+command -v jq >/dev/null 2>&1 || unavailable "jq not found"
+command -v "$yaml_parser" >/dev/null 2>&1 || unavailable "YAML parser not found: $yaml_parser"
+[ -f "$agents" ] || unavailable "no AGENTS.md in $1"
+jq -e '(.fields | type) == "array"' "$fields" >/dev/null 2>&1 || unavailable "field schema unreadable: $fields"
+
+parse_rc=0 parse_error=''
+frontmatter=$("$yaml_parser" -e '
+  begin
+    require "yaml"
+    require "json"
+  rescue LoadError
+    exit 3
+  end
+  begin
+    lines = File.read(ARGV[0], encoding: "UTF-8").split("\n", -1).map { |l| l.chomp("\r") }
+    close = lines.first == "---" && lines.drop(1).index("---")
+    raise "no frontmatter between --- fences" unless close
+    data = YAML.safe_load(lines[0..close].join("\n"), filename: "AGENTS.md")
+    puts JSON.generate(data.is_a?(Hash) ? data : {})
+  rescue StandardError => e
+    puts e.message.lines.first.to_s.strip
+    exit 1
+  end' "$agents") || parse_rc=$?
+case $parse_rc in
+  0) ;;
+  1) parse_error=$frontmatter frontmatter='{}' ;;
+  *) unavailable "YAML parser cannot load its yaml library: $yaml_parser" ;;
+esac
+
+result=$(jq -n --argjson fm "$frontmatter" --arg parse_error "$parse_error" --slurpfile schema "$fields" '
+  $schema[0] as $s
+  | ($fm["work-issue"] | if type == "object" then . else {} end) as $wi
+  | def conforms($t):
+      if $t == "string" then type == "string"
+      elif $t == "string_list" then type == "array" and all(.[]; type == "string")
+      elif $t == "positive_integer" then type == "number" and . == floor and . > 0
+      else . as $v | any($s.vocabularies[$t][]; . == $v) end;
+    def expected($t):
+      if $s.vocabularies[$t] then "one of " + ($s.vocabularies[$t] | join(", "))
+      else {string: "a string", string_list: "a list of strings", positive_integer: "a positive integer"}[$t] end;
+    [ $s.fields[] | . as $f | {f: $f, v: (try ($wi | getpath($f.name | split("."))) catch null)} ] as $entries
+  | (if $parse_error != "" then [] else [ $entries[] | select(.f.mandatory and .v == null) | .f.name ] end) as $missing
+  | [ (if $parse_error != "" then {field: "frontmatter", problem: ("not parseable: " + $parse_error)} else empty end),
+      ($entries[] | select(.v != null and (.f.type as $t | .v | conforms($t) | not))
+        | {field: .f.name, problem: ("expected " + expected(.f.type))}) ] as $invalid
+  | if ($missing + $invalid | length) > 0 then {standards: null, stages: null, missing: $missing, invalid: $invalid}
+    else
+      (reduce $entries[] as $e ({}; setpath($e.f.name | split("."); $e.v // $e.f.default))) as $std
+      | {standards: $std,
+         stages: ([ $s.stages[] | {key: ., value: {model: $std.models[.], effort: $std.efforts[.]}} ] | from_entries),
+         missing: [], invalid: []}
+    end') || unavailable "jq failed on the parsed frontmatter"
+printf '%s\n' "$result"
+jq -e '.standards != null' <<<"$result" >/dev/null || exit 2
