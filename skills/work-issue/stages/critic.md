@@ -39,6 +39,8 @@ One of: {{verdicts}}.
 Each finding is one list line at the left margin under the heading `{{markers.critic_items}}`,
 tagged with its severity: `blocker` (a criterion or gate fails), `important` (a defect that will
 cost later), `nit` (style). Say what is wrong, where, and what would fix it.
+While a finding stands, keep its first line unchanged across rounds, so a finding raised again
+is recognised as recurring.
 
 ## Post
 

@@ -69,6 +69,8 @@ grep -qF "user.email=\"$(jq -r .commit_identity.email "$root/stagecrew.json")\""
 grep -qF "$(jq -r .markers.implementer_summary "$fields") <one sentence" "$impl" \
   || fail "implementer: no summary marker line"
 grep -qF "$(jq -r .markers.critic_items "$fields")" "$work/out/critic-round-1.md" || fail "critic: no items marker"
+grep -qF "keep its first line unchanged across rounds" "$work/out/critic-round-1.md" \
+  || fail "critic: no stable-first-line rule"
 grep -qF "$(jq -r '.loop.verdicts.critic | keys_unsorted | join(", ")' "$fields")" "$work/out/critic-round-1.md" \
   || fail "critic: verdicts not filled from the schema"
 
