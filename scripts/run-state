@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Usage: STAGECREW_TMP_DIR=<tmp_dir> scripts/run-state init <issue> --config <config.json>
+#        STAGECREW_TMP_DIR=<tmp_dir> scripts/run-state record <stage> <verdict> [--detail-file <f>]
+#        STAGECREW_TMP_DIR=<tmp_dir> scripts/run-state wait-start|wait-end
+# The one writer of <tmp_dir>/run.json {issue, round, started_at, history, waits, stages,
+#   revise_cap, wallclock_min}; times are epoch seconds, STAGECREW_NOW stands in for the clock.
+#   init takes stages and caps from a scripts/config-check output; record appends the verdict of
+#   the stage scripts/next-step names, and a verdict routed to revise starts the next round;
+#   wait-start and wait-end bracket an owner wait. Each subcommand prints the new state.
+# Exit: 0 written; 2 refused (a run already exists, a stage next-step does not name, a verdict the
+#   stage lacks, a wait already open or none open), the reason on stderr; 3 unavailable (usage, jq
+#   missing, no or unreadable state, config or detail file), one line on stderr only.
+set -euo pipefail
+case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
+fields=$here/../skills/work-issue/config-fields.json
+usage="usage: run-state init <issue> --config <config.json> | record <stage> <verdict> [--detail-file <f>] | wait-start | wait-end"
+
+unavailable() { echo "run-state: unavailable: $1" >&2; exit 3; }
+refused() { echo "run-state: refused: $1" >&2; exit 2; }
+command -v jq >/dev/null 2>&1 || unavailable "jq not found"
+tmp_dir=${STAGECREW_TMP_DIR:-}
+[ -n "$tmp_dir" ] && [ -d "$tmp_dir" ] || unavailable "STAGECREW_TMP_DIR is not a directory: '$tmp_dir'"
+run=$tmp_dir/run.json
+now=${STAGECREW_NOW:-$(printf '%(%s)T' -1)}
+[[ $now =~ ^[0-9]+$ ]] || unavailable "STAGECREW_NOW is not epoch seconds: '$now'"
+sub=${1:-}
+shift $(($# > 0))
+
+# Usage: store <state-json>; writes the state atomically and prints it.
+store() {
+  printf '%s\n' "$1" >"$run.new" 2>/dev/null || unavailable "cannot write $run"
+  mv -f "$run.new" "$run"
+  printf '%s\n' "$1"
+}
+
+# Usage: update [<jq-option>...] <jq-filter>; applies the filter to the stored state.
+update() {
+  local state
+  state=$(jq -c --argjson now "$now" "$@" "$run" 2>/dev/null) || unavailable "unreadable run state $run"
+  store "$state"
+}
+
+open_wait() { jq -e '(.waits | last | .end) == null and (.waits | length) > 0' "$run" >/dev/null 2>&1; }
+
+case $sub in
+  init)
+    [ "$#" -eq 3 ] && [ "$2" = --config ] || unavailable "$usage"
+    [[ $1 =~ ^[1-9][0-9]*$ ]] || unavailable "not an issue number: '$1'"
+    [ ! -e "$run" ] || refused "a run already exists at $run"
+    state=$(jq -c --argjson issue "$1" --argjson now "$now" --slurpfile schema "$fields" '
+      if all($schema[0].stages[] as $st | .stages[$st].model; type == "string")
+         and (.standards.revise_cap | type) == "number" and (.standards.wallclock_min | type) == "number"
+      then {issue: $issue, round: 1, started_at: $now, history: [], waits: [], stages,
+            revise_cap: .standards.revise_cap, wallclock_min: .standards.wallclock_min}
+      else error("incomplete") end' "$3" 2>/dev/null) \
+      || unavailable "not a complete scripts/config-check output: $3"
+    store "$state"
+    ;;
+  record)
+    [ "$#" -eq 2 ] || { [ "$#" -eq 4 ] && [ "$3" = --detail-file ]; } || unavailable "$usage"
+    stage=$1 verdict=$2 detail=null
+    [ -f "$run" ] || unavailable "no run state at $run"
+    if [ "$#" -eq 4 ]; then detail=$(jq -Rs . <"$4" 2>/dev/null) || unavailable "cannot read $4"; fi
+    expected=$("$here/next-step" "$run") || unavailable "next-step failed on $run"
+    named=$(jq -r 'if .action == "dispatch" or .action == "script" then .stage else "\(.action) (\(.reason))" end' <<<"$expected")
+    [ "$named" = "$stage" ] || refused "next-step names $named, not $stage"
+    route=$(jq -r --arg st "$stage" --arg v "$verdict" '.loop.verdicts[$st][$v] // empty' "$fields")
+    [ -n "$route" ] || refused "$stage has no verdict $verdict"
+    update --arg st "$stage" --arg v "$verdict" --arg route "$route" --argjson detail "$detail" '
+      .history += [{stage: $st, verdict: $v, round, at: $now} + (if $detail == null then {} else {detail: $detail} end)]
+      | if $route == "revise" then .round += 1 else . end'
+    ;;
+  wait-start | wait-end)
+    [ "$#" -eq 0 ] || unavailable "$usage"
+    [ -f "$run" ] || unavailable "no run state at $run"
+    if [ "$sub" = wait-start ]; then
+      ! open_wait || refused "a wait is already open"
+      update '.waits += [{start: $now, end: null}]'
+    else
+      open_wait || refused "no wait is open"
+      update '.waits[(.waits | length) - 1].end = $now'
+    fi
+    ;;
+  *) unavailable "$usage" ;;
+esac

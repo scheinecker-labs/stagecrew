@@ -1,6 +1,20 @@
 {
   "stages": ["validator", "implementer", "tester", "critic"],
   "labels": { "rethink": "needs-rethink" },
+  "loop": {
+    "order": ["validator", "implementer", "tester", "critic", "closer"],
+    "revise_to": "implementer",
+    "script": "script",
+    "unset_effort": "default",
+    "brief": { "dispatch": "skills/work-issue/briefs/<stage>.md", "script": "scripts/<stage>" },
+    "verdicts": {
+      "validator": { "GO": "next", "STOP": "stop" },
+      "implementer": { "PASS": "next", "STOP": "stop" },
+      "tester": { "PASS": "next", "FAIL": "revise" },
+      "critic": { "APPROVE": "next", "REVISE": "revise" },
+      "closer": { "merged": "done", "failed": "stop" }
+    }
+  },
   "vocabularies": {
     "model": ["opus", "sonnet", "haiku", "fable"],
     "effort": ["low", "medium", "high", "xhigh", "max"]

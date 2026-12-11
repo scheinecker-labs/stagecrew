@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Usage: tests/next-step.test.sh
+# Runs scripts/run-state, scripts/next-step and scripts/audit-line on runs built from the
+# scripts/config-check output of this repository and of a fixture, with a fixed clock.
+# Exit: 0 all passed, 1 a case failed.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+run_state=$root/scripts/run-state
+next_step=$root/scripts/next-step
+audit_line=$root/scripts/audit-line
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+failures=0
+start=1000000
+issue=5
+"$root/scripts/config-check" "$root" >"$work/config.json"
+wallclock_s=$(($(jq .standards.wallclock_min "$work/config.json") * 60))
+revise_cap=$(jq .standards.revise_cap "$work/config.json")
+
+fail() { echo "not ok: $*"; failures=$((failures + 1)); }
+
+# Usage: run <name> <want-exit> <command>...; leaves stdout in $out and stderr in $err.
+run() {
+  local name=$1 want=$2 rc=0
+  shift 2
+  "$@" >"$work/stdout" 2>"$work/stderr" || rc=$?
+  out=$(<"$work/stdout") err=$(<"$work/stderr")
+  [ "$rc" -eq "$want" ] || fail "$name: exit $rc, want $want; stdout: $out; stderr: $err"
+}
+
+# Usage: expect <name> <jq-filter> <want>; the filter on the last stdout must print <want> (compact).
+expect() {
+  local got
+  got=$(jq -c "$2" <<<"$out" 2>/dev/null) || got="not JSON: $out"
+  [ "$got" = "$3" ] || fail "$1: $2 is $got, want $3"
+}
+
+# Usage: fresh <name> [<config.json>]; a new run directory with a run started at $start.
+fresh() {
+  export STAGECREW_TMP_DIR=$work/$1 STAGECREW_NOW=$start
+  mkdir -p "$STAGECREW_TMP_DIR"
+  run "$1: init" 0 "$run_state" init "$issue" --config "${2:-$work/config.json}"
+}
+
+# Usage: step [<at>]; next-step on the current run, at epoch <at> (default: the run start).
+# Every stage action is also checked for a non-empty model and effort.
+step() {
+  run "next-step" 0 env STAGECREW_NOW="${1:-$start}" "$next_step" "$STAGECREW_TMP_DIR/run.json"
+  if jq -e '.action == "dispatch" or .action == "script"' <<<"$out" >/dev/null 2>&1; then
+    stage_actions=$((stage_actions + 1))
+    jq -e '(.model | type) == "string" and .model != "" and (.effort | type) == "string" and .effort != ""' \
+      <<<"$out" >/dev/null || fail "stage action without model or effort: $out"
+  fi
+}
+stage_actions=0
+
+# Usage: sequence <name> <want-jq-compact> <stage:verdict>...; records the verdicts on a fresh
+# run, then [.action, .stage, .reason, .round, .revise_left] of next-step must equal <want>.
+sequence() {
+  local name=$1 want=$2 pair
+  shift 2
+  fresh "$name"
+  for pair in "$@"; do
+    run "$name: record $pair" 0 "$run_state" record "${pair%%:*}" "${pair#*:}"
+  done
+  step
+  expect "$name" '[.action, .stage, .reason, .round, .revise_left]' "$want"
+}
+
+round_trip=(implementer:PASS tester:PASS critic:REVISE)
+sequence fresh-run "[\"dispatch\",\"validator\",\"fresh run\",1,$revise_cap]"
+expect "fresh run: model and effort from stagecrew.json" '[.model, .effort]' \
+  "$(jq -c '[.models.validator, .efforts.validator]' "$root/stagecrew.json")"
+expect "fresh run: brief" .brief '"skills/work-issue/briefs/validator.md"'
+sequence validator-go "[\"dispatch\",\"implementer\",\"validator GO\",1,$revise_cap]" validator:GO
+sequence happy-path "[\"script\",\"closer\",\"critic APPROVE\",1,$revise_cap]" \
+  validator:GO implementer:PASS tester:PASS critic:APPROVE
+expect "happy path: scripted closer" '[.model, .effort, .brief]' '["script","script","scripts/closer"]'
+run "happy path: record merged" 0 "$run_state" record closer merged
+step
+expect "happy path: done after merged" '[.action, .reason]' '["done","closer merged"]'
+sequence one-revise "[\"dispatch\",\"implementer\",\"critic REVISE\",2,$((revise_cap - 1))]" validator:GO "${round_trip[@]}"
+sequence tester-fail "[\"dispatch\",\"implementer\",\"tester FAIL\",2,$((revise_cap - 1))]" \
+  validator:GO implementer:PASS tester:FAIL
+sequence revise-cap "[\"stop\",\"implementer\",\"revise-cap\",4,0]" \
+  validator:GO "${round_trip[@]}" "${round_trip[@]}" "${round_trip[@]}"
+expect "revise cap: no model on a stop" '[.model, .effort]' '[null,null]'
+sequence validator-stop "[\"stop\",\"validator\",\"validator STOP\",1,$revise_cap]" validator:STOP
+run "record after a stop" 2 "$run_state" record implementer PASS
+[[ $err == *"stop (validator STOP)"* ]] || fail "record after a stop: stderr: $err"
+
+fresh history
+printf 'The spec is testable.\n' >"$work/detail.md"
+run "record with detail" 0 "$run_state" record validator GO --detail-file "$work/detail.md"
+expect "record with detail" '.history[0] | [.stage, .verdict, .round, .at, .detail]' \
+  "[\"validator\",\"GO\",1,$start,\"The spec is testable.\\n\"]"
+run "record out of order" 2 "$run_state" record critic APPROVE
+[[ $err == *"next-step names implementer, not critic"* ]] || fail "record out of order: stderr: $err"
+run "record an unknown verdict" 2 "$run_state" record implementer GO
+[[ $err == *"implementer has no verdict GO"* ]] || fail "unknown verdict: stderr: $err"
+run "record a missing detail file" 3 "$run_state" record implementer PASS --detail-file "$work/none.md"
+run "second init" 2 "$run_state" init "$issue" --config "$work/config.json"
+[ "$(jq '.history | length' "$STAGECREW_TMP_DIR/run.json")" -eq 1 ] || fail "refused writes changed the history"
+
+fresh wallclock-no-wait
+step $((start + wallclock_s - 1))
+expect "wallclock: one second left" '[.action, .wallclock_left_s]' '["dispatch",1]'
+step $((start + wallclock_s))
+expect "wallclock: cap reached" '[.action, .stage, .reason, .wallclock_left_s]' '["stop","validator","wallclock",0]'
+
+fresh wallclock-wait
+run "wait-end without a wait" 2 "$run_state" wait-end
+run "wait-start" 0 env STAGECREW_NOW=$((start + 100)) "$run_state" wait-start
+run "second wait-start" 2 "$run_state" wait-start
+step $((start + 400))
+expect "wallclock: an open wait counts until now" .wallclock_left_s "$((wallclock_s - 100))"
+run "wait-end" 0 env STAGECREW_NOW=$((start + 700)) "$run_state" wait-end
+expect "wait recorded" .waits "[{\"start\":$((start + 100)),\"end\":$((start + 700))}]"
+step $((start + 1000))
+expect "wallclock: the wait is excluded" .wallclock_left_s "$((wallclock_s - 400))"
+step $((start + wallclock_s + 100))
+expect "wallclock: past the cap only with the wait counted" '[.action, .wallclock_left_s]' '["dispatch",500]'
+step $((start + wallclock_s + 600))
+expect "wallclock: cap reached after the wait" .reason '"wallclock"'
+
+mkdir -p "$work/fixture"
+jq '.models.validator = "haiku" | del(.efforts)' "$root/stagecrew.json" >"$work/fixture/stagecrew.json"
+"$root/scripts/config-check" "$work/fixture" >"$work/fixture-config.json"
+fresh other-config "$work/fixture-config.json"
+step
+expect "other config: model from stagecrew.json, unset effort" '[.model, .effort]' '["haiku","default"]'
+
+run "next-step usage" 3 "$next_step"
+run "next-step no state" 3 "$next_step" "$work/none.json"
+echo '{"issue": 5' >"$work/broken.json"
+run "next-step invalid JSON" 3 "$next_step" "$work/broken.json"
+[ -z "$out" ] || fail "next-step invalid JSON: stdout not empty: $out"
+echo '{"issue": 5, "round": 1}' >"$work/partial.json"
+run "next-step missing fields" 3 "$next_step" "$work/partial.json"
+mkdir -p "$work/no-config"
+run "init without a config" 3 env STAGECREW_TMP_DIR="$work/no-config" "$run_state" init "$issue" --config "$work/none.json"
+run "run-state without a tmp dir" 3 env -u STAGECREW_TMP_DIR "$run_state" wait-start
+[ "$stage_actions" -ge 10 ] || fail "only $stage_actions stage actions were checked for model and effort"
+
+fresh audit
+step
+model=$(jq -r .model <<<"$out") effort=$(jq -r .effort <<<"$out")
+run "audit-line from the action" 0 "$audit_line" validator --model "$model" --effort "$effort" --verdict GO
+[ "$out" = "model: $model, effort: $effort, stage: validator, verdict: GO" ] || fail "audit-line from the action: $out"
+run "audit-line scripted stage" 0 "$audit_line" closer --model script --effort script
+[ "$out" = "model: script, effort: script, stage: closer" ] || fail "audit-line scripted stage: $out"
+run "audit-line unset effort" 0 "$audit_line" tester --model haiku --effort default
+[ "$out" = "model: haiku, effort: default, stage: tester" ] || fail "audit-line unset effort: $out"
+run "audit-line without effort" 3 "$audit_line" critic --model opus
+run "audit-line unknown model" 3 "$audit_line" critic --model gpt --effort high
+[[ $err == *"model not in the vocabulary: gpt"* ]] || fail "audit-line unknown model: stderr: $err"
+run "audit-line script for a dispatched stage" 3 "$audit_line" critic --model script --effort script
+run "audit-line model for the scripted stage" 3 "$audit_line" closer --model opus --effort high
+run "audit-line unknown verdict" 3 "$audit_line" critic --model opus --effort high --verdict GO
+run "audit-line unknown stage" 3 "$audit_line" reviewer --model opus --effort high
+
+[ "$failures" -eq 0 ] && echo "next-step: all passed"
+exit $((failures > 0))
