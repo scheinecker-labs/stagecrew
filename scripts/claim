@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Usage: scripts/claim acquire <repo> <issue> --agent-id <id>
+#        scripts/claim release <repo> <issue> --agent-id <id> --reason <text>
+#        scripts/claim resume-route <repo> <issue>
+# A claim is a "## [claim] <id>" comment, live until a later "## [claim:released] <id>"; of several
+# live claims the earliest holds the issue. Each subcommand prints one JSON object.
+# Exit: 0 done (acquired, released or nothing to release, a route printed); 2 refused, the reason
+#   in the JSON and on stderr; 3 unavailable (usage, gh or jq missing, a failed gh call), one line
+#   on stderr only.
+set -euo pipefail
+case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
+fields=$here/../skills/work-issue/config-fields.json
+claim_marker='## [claim]'
+released_marker='## [claim:released]'
+critic_marker='## [stage:critic]'
+approve_verdict=APPROVE
+open_pr_limit=1000
+
+unavailable() { echo "claim: unavailable: $1" >&2; exit 3; }
+usage="usage: claim acquire|release|resume-route <repo> <issue> [--agent-id <id>] [--reason <text>]"
+[ "$#" -ge 3 ] || unavailable "$usage"
+sub=$1 slug=$2 issue=$3
+shift 3
+agent_id='' reason=''
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --agent-id) [ "$#" -ge 2 ] || unavailable "$usage"; agent_id=$2; shift 2 ;;
+    --reason) [ "$#" -ge 2 ] || unavailable "$usage"; reason=$2; shift 2 ;;
+    *) unavailable "unknown argument: $1" ;;
+  esac
+done
+case $sub in acquire|release|resume-route) ;; *) unavailable "$usage" ;; esac
+[[ $slug =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || unavailable "not owner/repo: '$slug'"
+[[ $issue =~ ^[1-9][0-9]*$ ]] || unavailable "not an issue number: '$issue'"
+if [ "$sub" != resume-route ]; then
+  [[ $agent_id =~ ^[A-Za-z0-9._-]+$ ]] || unavailable "--agent-id missing or not [A-Za-z0-9._-]: '$agent_id'"
+fi
+[ "$sub" != release ] || [ -n "$reason" ] || unavailable "release needs a non-empty --reason"
+for tool in gh jq; do command -v "$tool" >/dev/null 2>&1 || unavailable "$tool not found"; done
+
+# Usage: refused <json-object>; prints the object and its .reason, then exits 2.
+refused() {
+  printf '%s\n' "$1"
+  echo "claim: refused: $(jq -r .reason <<<"$1")" >&2
+  exit 2
+}
+
+# Usage: read_issue; sets $issue_data to the issue's labels and comments, oldest comment first.
+read_issue() {
+  issue_data=$(gh issue view "$issue" --repo "$slug" --json labels,comments 2>/dev/null) \
+    && jq -e '(.labels | type) == "array" and (.comments | type) == "array"' <<<"$issue_data" >/dev/null 2>&1 \
+    || unavailable "gh issue view $issue failed"
+}
+
+# Usage: read_prs; sets $prs to the numbers of the open PRs whose body closes the issue.
+read_prs() {
+  local raw
+  raw=$(gh pr list --repo "$slug" --state open --limit "$open_pr_limit" --json number,body 2>/dev/null) \
+    || unavailable "gh pr list failed"
+  prs=$(jq -c --arg n "$issue" \
+    '[.[] | select((.body // "") | test("\\b(close[sd]?|fix(e[sd])?|resolve[sd]?):?\\s+#" + $n + "\\b"; "i")) | .number]' \
+    <<<"$raw" 2>/dev/null) || unavailable "gh pr list output unparseable"
+}
+
+# Usage: live_claims; prints the ids of the live claims in $issue_data as a JSON array, earliest first.
+live_claims() {
+  jq -c --arg claim "$claim_marker " --arg released "$released_marker " '
+    reduce (.comments[] | (.body // "") | split("\n")[0] | sub("\r$"; "")) as $line ([];
+      if ($line | startswith($claim)) then ($line | ltrimstr($claim) | split(" ")[0]) as $id
+        | if any(.[]; . == $id) then . else . + [$id] end
+      elif ($line | startswith($released)) then ($line | ltrimstr($released) | split(" ")[0]) as $id | map(select(. != $id))
+      else . end)' <<<"$issue_data"
+}
+
+holder() { live_claims | jq -r '.[0] // ""'; }
+post() { gh issue comment "$issue" --repo "$slug" --body "$1" >/dev/null 2>&1 || unavailable "gh issue comment failed"; }
+release_body() { printf '%s %s\n\n%s' "$released_marker" "$agent_id" "$1"; }
+
+if [ "$sub" = acquire ]; then
+  rethink=$(jq -er '.labels.rethink' "$fields" 2>/dev/null) || unavailable "no labels.rethink in $fields"
+  result() {
+    jq -nc --arg id "$agent_id" --argjson ok "$1" --arg holder "$2" --arg why "$3" \
+      '{acquired: $ok, agent_id: $id, holder: (if $holder == "" then null else $holder end), reason: $why}'
+  }
+  read_issue
+  if jq -e --arg l "$rethink" 'any(.labels[]; .name == $l)' <<<"$issue_data" >/dev/null; then
+    refused "$(result false '' "the issue carries the label $rethink")"
+  fi
+  read_prs
+  [ "$prs" = '[]' ] || refused "$(result false '' "an open PR already closes the issue: $(jq -r 'map("#\(.)") | join(", ")' <<<"$prs")")"
+  current=$(holder)
+  [ "$current" != "$agent_id" ] || { result true "$agent_id" "already held by this id"; exit 0; }
+  [ -z "$current" ] || refused "$(result false "$current" "claimed by $current")"
+  post "$claim_marker $agent_id"
+  # A claim posted between the read above and this post is earlier, so it holds the issue.
+  read_issue
+  current=$(holder)
+  if [ "$current" != "$agent_id" ]; then
+    post "$(release_body "lost to the earlier claim of $current")"
+    refused "$(result false "$current" "claimed by $current")"
+  fi
+  result true "$agent_id" "claimed"
+  exit 0
+fi
+
+if [ "$sub" = release ]; then
+  read_issue
+  released=false
+  if live_claims | jq -e --arg id "$agent_id" 'any(.[]; . == $id)' >/dev/null; then
+    post "$(release_body "$reason")"
+    released=true
+  fi
+  jq -nc --arg id "$agent_id" --argjson r "$released" '{released: $r, agent_id: $id}'
+  exit 0
+fi
+
+read_prs
+[ "$prs" != '[]' ] || refused "$(jq -nc '{route: null, prs: [], pr: null, reason: "no open PR closes the issue"}')"
+read_issue
+jq -c --argjson prs "$prs" --arg critic "$critic_marker " --arg approve "$approve_verdict" '
+  ([.comments[] | (.body // "") | split("\n")[0] | select(startswith($critic)) | ltrimstr($critic)] | last // "") as $verdict
+  | if ($prs | length) > 1 then {route: "stop", prs: $prs, pr: null, reason: "several open PRs close the issue"}
+    elif ($verdict | startswith($approve)) then {route: "merge", prs: $prs, pr: $prs[0], reason: "the latest Critic verdict is \($approve)"}
+    else {route: "stop", prs: $prs, pr: $prs[0], reason: "the latest Critic verdict is not \($approve)"} end' <<<"$issue_data"

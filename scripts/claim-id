@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Usage: STAGECREW_TMP_DIR=<tmp_dir> scripts/claim-id
+# Prints the run's agent id, loop-<8 hex>: the one stored in <tmp_dir>/agent-id, else a new one
+# that it stores there, so every later call of the same run prints the same id.
+# Exit: 0 printed; 3 unavailable (no STAGECREW_TMP_DIR, a stored id of the wrong shape, the id
+#   not writable), one line on stderr only.
+set -euo pipefail
+unavailable() { echo "claim-id: unavailable: $1" >&2; exit 3; }
+id_shape='^loop-[0-9a-f]{8}$'
+tmp_dir=${STAGECREW_TMP_DIR:-}
+[ -n "$tmp_dir" ] && [ -d "$tmp_dir" ] || unavailable "STAGECREW_TMP_DIR is not a directory: '$tmp_dir'"
+store=$tmp_dir/agent-id
+
+if [ -e "$store" ]; then
+  id=$(<"$store") || unavailable "cannot read $store"
+  [[ $id =~ $id_shape ]] || unavailable "$store does not hold an id of the shape loop-<8 hex>"
+else
+  printf -v id 'loop-%04x%04x' "$RANDOM" "$RANDOM"
+  printf '%s\n' "$id" >"$store" 2>/dev/null || unavailable "cannot write $store"
+fi
+printf '%s\n' "$id"
