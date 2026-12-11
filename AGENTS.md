@@ -44,7 +44,8 @@ issue #1.
 
 - `skills/<name>/SKILL.md`: what a command does and which script it calls. Short.
 - `scripts/`: the logic. Each script has a usage line and its exit codes in the header, nothing more.
-- `tests/`: `tests/lint` (fast structural check), `tests/run` (runs every `tests/**/*.test.sh`).
+- `tests/`: `tests/lint` (fast structural check plus the gates), `tests/run` (runs every `tests/**/*.test.sh`).
+- `tests/gates/`: this repository's own CI gates: `leak-scan`, `english-only`, `comment-ratio`.
 
 ## Conventions
 
@@ -52,3 +53,12 @@ issue #1.
 - A rule that can be computed lives in a script, not in skill text.
 - Decisions are recorded in the PR that makes them. An ADR under `docs/adr/` only when a contract
   changes: an AGENTS.md field, a verdict, an exit code.
+
+## Review rules
+
+- No history, review rounds, issue numbers or ADR pointers in comments; comments say what and why.
+- No repeated or meaningful literal without a name.
+- No abstraction with a single implementation.
+- Nothing the ACs do not require.
+- Every behaviour AC is tested through the real entry point; unit tests only for dense logic.
+- For a renamed or removed name, search for the old name outside the diff.

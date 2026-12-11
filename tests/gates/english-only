@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Usage: tests/gates/english-only [<repo-dir>]
+# Prints <file>:<line> for each tracked text line with a German letter or function word.
+# Exit: 0 clean, 1 findings, 2 usage.
+set -euo pipefail
+usage() { echo "usage: english-only [<repo-dir>]" >&2; exit 2; }
+[ "$#" -le 1 ] || usage
+cd "${1:-.}" 2>/dev/null || usage
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || usage
+
+# The letters are UTF-8 byte escapes and the words character classes, so this file passes itself.
+german_letters=$(printf '\303\244|\303\266|\303\274|\303\237|\303\204|\303\226|\303\234|\341\272\236')
+german_words='\b([u]nd|[n]icht|[o]der|[w]ird|[w]erden|[s]ind|[a]uch|[d]ass|[k]ein[e]?|[e]ine[nm]?|[w]enn|[n]och|[s]ich)\b'
+
+findings=$({ git ls-files -z | LC_ALL=C xargs -0 -r grep -HnI --null -i -E -e "$german_letters" -e "$german_words" -- 2>/dev/null || true; } |
+  while IFS= read -r -d '' file && IFS= read -r rest; do
+    printf '%s:%s\n' "$file" "${rest%%:*}"
+  done)
+[ -z "$findings" ] && exit 0
+echo "$findings"
+exit 1

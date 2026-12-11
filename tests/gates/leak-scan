@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Usage: tests/gates/leak-scan [<repo-dir>]
+# Scans every tracked file; prints <file>:<line>: <class> per finding, never the matched text.
+# Exit: 0 clean, 1 findings, 2 usage.
+set -euo pipefail
+usage() { echo "usage: leak-scan [<repo-dir>]" >&2; exit 2; }
+[ "$#" -le 1 ] || usage
+cd "${1:-.}" 2>/dev/null || usage
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || usage
+
+# Names are spelled through character classes so this file never matches what it looks for.
+octet='(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+last_two="\.$octet\.$octet"
+credential='gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|(AKIA|ASIA)[A-Z0-9]{16}|-----BEGIN[A-Z ]*PRIVATE KEY-----|[Bb]earer +[A-Za-z0-9._~+/=-]{20,}'
+private_ipv4="(^|[^0-9.])(10\.$octet|172\.(1[6-9]|2[0-9]|3[01])|192\.168|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))$last_two([^0-9]|$)"
+# The suffix must end the name: settings.local.json and self.local_cache are not host names.
+host_end='([^A-Za-z0-9._-]|\.([^A-Za-z0-9]|$)|$)'
+private_host="$private_ipv4|[A-Za-z0-9-]+\.(ts\.net|internal|local|lan)$host_end"
+private_path='/[h]ome/[A-Za-z0-9._-]+/|/[U]sers/[A-Za-z0-9._-]+/|/[r]oot/'
+email='[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
+noreply_email='(@users\.noreply\.github\.com$|^noreply@)'
+plugin_word='[v]alues'
+# The plugin sense only: a package or command form, a repository path, or the word before "plugin".
+plugin_sense="\b$plugin_word(@|:[a-z]|[ -]plugin\b)|github\.com[/:][A-Za-z0-9_.-]+/$plugin_word\b|\b[A-Za-z0-9_.-]+/$plugin_word(\.git\b|[@#])"
+foreign_reference="[s]afewright|[s]pecwright|[m]em-?[p]alace|$plugin_sense"
+
+# Usage: scan <class> <case: i ignores case, s respects it> <pattern> [<regex of matches to ignore>]
+scan() {
+  local class=$1 pattern=$3 ignore=${4:-} file rest
+  local -a case_flag=()
+  [ "$2" = i ] && case_flag=(-i)
+  { git ls-files -z | xargs -0 -r grep -HnoI --null "${case_flag[@]}" -E -e "$pattern" -- 2>/dev/null || true; } |
+    while IFS= read -r -d '' file && IFS= read -r rest; do
+      if [ -n "$ignore" ] && [[ ${rest#*:} =~ $ignore ]]; then continue; fi
+      printf '%s:%s: %s\n' "$file" "${rest%%:*}" "$class"
+    done
+}
+
+shopt -s nocasematch
+findings=$({
+  scan credential s "$credential"
+  scan private-host i "$private_host"
+  scan private-path s "$private_path"
+  scan email i "$email" "$noreply_email"
+  scan foreign-reference i "$foreign_reference"
+} | sort -u)
+[ -z "$findings" ] && exit 0
+echo "$findings"
+exit 1
