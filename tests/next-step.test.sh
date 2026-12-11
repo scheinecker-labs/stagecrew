@@ -91,6 +91,43 @@ run "record after a stop" 2 "$run_state" record implementer PASS
 sequence critic-escalate "[\"stop\",\"critic\",\"critic ESCALATE\",1,$revise_cap]" \
   validator:GO implementer:PASS tester:PASS critic:ESCALATE
 
+sequence tester-scripted "[\"script\",\"tester\",\"implementer PASS\",1,$revise_cap]" validator:GO implementer:PASS
+expect "tester scripted: brief, model and effort" '[.brief, .model, .effort]' '["scripts/tester","script","script"]'
+sequence tester-unavailable "[\"dispatch\",\"tester\",\"tester UNAVAILABLE\",1,$revise_cap]" \
+  validator:GO implementer:PASS tester:UNAVAILABLE
+expect "tester fallback: brief, model and effort from stagecrew.json" '[.brief, .model, .effort]' \
+  "$(jq -c '["skills/work-issue/stages/tester.md", .models.tester, .efforts.tester]' "$root/stagecrew.json")"
+run "tester fallback: record its FAIL" 0 "$run_state" record tester FAIL
+step
+expect "tester fallback FAIL: a revise" '[.action, .stage, .round, .revise_left]' "[\"dispatch\",\"implementer\",2,$((revise_cap - 1))]"
+run "round 2: record implementer PASS" 0 "$run_state" record implementer PASS
+step
+expect "round 2: the tester is scripted again" '[.action, .stage, .brief]' '["script","tester","scripts/tester"]'
+sequence tester-error "[\"stop\",\"tester\",\"tester ERROR\",1,$revise_cap]" validator:GO implementer:PASS tester:ERROR
+run "record after a tester ERROR" 2 "$run_state" record critic APPROVE
+[[ $err == *"stop (tester ERROR)"* ]] || fail "record after a tester ERROR: stderr: $err"
+
+printf 'The PR body links the issue.\n\n  \nCI job test passes.\r\n' >"$work/deferred.md"
+deferred='["The PR body links the issue.","CI job test passes."]'
+fresh deferred
+expect "deferred: none at init" .deferred '[]'
+run "deferred from another stage" 2 "$run_state" record validator GO --deferred-file "$work/deferred.md"
+[[ $err == *"only critic records deferred criteria"* ]] || fail "deferred from another stage: stderr: $err"
+for pair in validator:GO implementer:PASS tester:PASS; do
+  run "deferred: record $pair" 0 "$run_state" record "${pair%%:*}" "${pair#*:}"
+done
+run "deferred: record critic APPROVE" 0 "$run_state" record critic APPROVE --deferred-file "$work/deferred.md"
+expect "deferred: printed" .deferred "$deferred"
+[ "$(jq -c .deferred "$STAGECREW_TMP_DIR/run.json")" = "$deferred" ] || fail "deferred: not stored in run.json"
+step
+expect "deferred: the closer follows" '[.action, .stage]' '["script","closer"]'
+fresh deferred-revise
+for pair in validator:GO implementer:PASS tester:PASS; do run "deferred revise: $pair" 0 "$run_state" record "${pair%%:*}" "${pair#*:}"; done
+run "deferred revise: REVISE" 0 "$run_state" record critic REVISE --deferred-file "$work/deferred.md"
+expect "deferred revise: set by the REVISE" .deferred "$deferred"
+for pair in implementer:PASS tester:PASS critic:APPROVE; do run "deferred revise: $pair" 0 "$run_state" record "${pair%%:*}" "${pair#*:}"; done
+expect "deferred: the latest critic verdict without a file sets none" .deferred '[]'
+
 fresh history
 printf 'The spec is testable.\n' >"$work/detail.md"
 run "record with detail" 0 "$run_state" record validator GO --detail-file "$work/detail.md"

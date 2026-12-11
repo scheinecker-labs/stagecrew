@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
 # Usage: STAGECREW_TMP_DIR=<tmp_dir> scripts/run-state init <issue> --config <config.json>
-#        STAGECREW_TMP_DIR=<tmp_dir> scripts/run-state record <stage> <verdict> [--detail-file <f>]
+#        STAGECREW_TMP_DIR=<tmp_dir> scripts/run-state record <stage> <verdict> [--detail-file <f>] [--deferred-file <f>]
 #        STAGECREW_TMP_DIR=<tmp_dir> scripts/run-state wait-start|wait-end
 # The one writer of <tmp_dir>/run.json {issue, round, started_at, history, waits, stages,
-#   revise_cap, wallclock_min}; times are epoch seconds, STAGECREW_NOW stands in for the clock.
+#   revise_cap, wallclock_min, deferred}; times are epoch seconds, STAGECREW_NOW stands in for the clock.
 #   init takes stages and caps from a scripts/config-check output; record appends the verdict of
-#   the stage scripts/next-step names, and a verdict routed to revise starts the next round;
-#   wait-start and wait-end bracket an owner wait. Each subcommand prints the new state.
+#   the stage scripts/next-step names, and a verdict routed to revise starts the next round; a critic
+#   verdict sets deferred, the criteria the Closer checks once the pull request exists, to the
+#   non-blank lines of its --deferred-file (none without it); wait-start and wait-end bracket an
+#   owner wait. Each subcommand prints the new state.
 # Exit: 0 written; 2 refused (a run already exists, a stage next-step does not name, a verdict the
-#   stage lacks, a wait already open or none open), the reason on stderr; 3 unavailable (usage, jq
-#   missing, no or unreadable state, config or detail file), one line on stderr only.
+#   stage lacks, deferred criteria from another stage, a wait already open or none open), the reason
+#   on stderr; 3 unavailable (usage, jq missing, no or unreadable state, config, detail or deferred
+#   file), one line on stderr only.
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 fields=$here/../skills/work-issue/config-fields.json
-usage="usage: run-state init <issue> --config <config.json> | record <stage> <verdict> [--detail-file <f>] | wait-start | wait-end"
+usage="usage: run-state init <issue> --config <config.json> | record <stage> <verdict> [--detail-file <f>] [--deferred-file <f>] | wait-start | wait-end"
+critic_stage=critic
 
 unavailable() { echo "run-state: unavailable: $1" >&2; exit 3; }
 refused() { echo "run-state: refused: $1" >&2; exit 2; }
@@ -51,23 +55,37 @@ case $sub in
       if all($schema[0].stages[] as $st | .stages[$st].model; type == "string")
          and (.standards.revise_cap | type) == "number" and (.standards.wallclock_min | type) == "number"
       then {issue: $issue, round: 1, started_at: $now, history: [], waits: [], stages,
-            revise_cap: .standards.revise_cap, wallclock_min: .standards.wallclock_min}
+            revise_cap: .standards.revise_cap, wallclock_min: .standards.wallclock_min, deferred: []}
       else error("incomplete") end' "$3" 2>/dev/null) \
       || unavailable "not a complete scripts/config-check output: $3"
     store "$state"
     ;;
   record)
-    [ "$#" -eq 2 ] || { [ "$#" -eq 4 ] && [ "$3" = --detail-file ]; } || unavailable "$usage"
-    stage=$1 verdict=$2 detail=null
+    [ "$#" -ge 2 ] || unavailable "$usage"
+    stage=$1 verdict=$2 detail=null deferred=null
+    shift 2
+    while [ "$#" -gt 0 ]; do
+      [ "$#" -ge 2 ] || unavailable "$usage"
+      case $1 in
+        --detail-file) detail=$(jq -Rs . <"$2" 2>/dev/null) || unavailable "cannot read $2" ;;
+        --deferred-file)
+          deferred=$(jq -Rsc 'split("\n") | map(sub("\r$"; "") | select(test("\\S")))' <"$2" 2>/dev/null) \
+            || unavailable "cannot read $2" ;;
+        *) unavailable "$usage" ;;
+      esac
+      shift 2
+    done
     [ -f "$run" ] || unavailable "no run state at $run"
-    if [ "$#" -eq 4 ]; then detail=$(jq -Rs . <"$4" 2>/dev/null) || unavailable "cannot read $4"; fi
     expected=$("$here/next-step" "$run") || unavailable "next-step failed on $run"
     named=$(jq -r 'if .action == "dispatch" or .action == "script" then .stage else "\(.action) (\(.reason))" end' <<<"$expected")
     [ "$named" = "$stage" ] || refused "next-step names $named, not $stage"
     route=$(jq -r --arg st "$stage" --arg v "$verdict" '.loop.verdicts[$st][$v] // empty' "$fields")
     [ -n "$route" ] || refused "$stage has no verdict $verdict"
-    update --arg st "$stage" --arg v "$verdict" --arg route "$route" --argjson detail "$detail" '
+    [ "$deferred" = null ] || [ "$stage" = "$critic_stage" ] || refused "only $critic_stage records deferred criteria"
+    update --arg st "$stage" --arg v "$verdict" --arg route "$route" --argjson detail "$detail" \
+      --argjson deferred "$deferred" --arg critic "$critic_stage" '
       .history += [{stage: $st, verdict: $v, round, at: $now} + (if $detail == null then {} else {detail: $detail} end)]
+      | if $st == $critic then .deferred = ($deferred // []) else . end
       | if $route == "revise" then .round += 1 else . end'
     ;;
   wait-start | wait-end)
