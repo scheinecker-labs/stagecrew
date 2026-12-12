@@ -142,6 +142,18 @@ run structure 2 "$check" "$repo" --body-file "$file"
 expect structure '[.gaps[] | [.section, .problem]]' \
   '[["Idea","empty section"],["Acceptance Criteria","not a checkbox line"],["Acceptance Criteria","not a checkbox line"],["Acceptance Criteria","not a checkbox line"],["Acceptance Criteria","not a checkbox line"],["Acceptance Criteria","not a checkbox line"]]'
 
+values=$work/empty-values
+cp -a "$repo" "$values"
+printf '%s\n' 'jobs:' '  ::' '  test:' >"$values/.github/workflows/odd.yml"
+jq 'del(.test_layers) | .smoke_test = ""' "$root/stagecrew.json" >"$values/stagecrew.json"
+file=$(copy empty-smoke)
+replace "$file" 'Test Plan' '- `tests/test_gaps.py`: run in layer `smoke`.' '- `tests/test_a.py`: run in CI job `test`.' \
+  '- `tests/tz.py`: run by `tests/run`.'
+run empty-smoke 2 "$check" "$values" --body-file "$file"
+expect empty-smoke '[.gaps[].problem | startswith("test file tests/tz.py ")]' '[true]'
+jq '.test_layers = [{name: "unit", command: "tests/run\n"}]' "$root/stagecrew.json" >"$values/stagecrew.json"
+run newline-command 0 "$check" "$values" --body-file "$clean"
+
 ln -s "$root/tests/stubs/gh" "$work/bin/gh"
 export GH_STUB_DIR=$work/gh
 mkdir -p "$GH_STUB_DIR"

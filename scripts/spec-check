@@ -53,10 +53,11 @@ for f in "${files[@]}"; do
   tracked[$f]=1
   while [[ $f == */* ]]; do f=${f%/*}; tracked[$f/]=1; done
 done
-while IFS= read -r p; do execution_paths[$p]=1; done < <(jq -r '.standards.test_layers[] | .name, .command' <<<"$config")
+# An empty key is a bash error, and no backticked token is empty, so empty values are skipped.
+while IFS= read -r p; do [ -z "$p" ] || execution_paths[$p]=1; done < <(jq -r '.standards.test_layers[] | .name, .command' <<<"$config")
 for wf in "$repo"/.github/workflows/*.yml; do
   [ -f "$wf" ] || continue
-  while IFS= read -r j; do jobs[$j]=1; done < <(awk '/^jobs:/ { on = 1; next } on && /^  [^ #][^:]*:/ { sub(/^  /, ""); sub(/:.*/, ""); print }' "$wf")
+  while IFS= read -r j; do [ -z "$j" ] || jobs[$j]=1; done < <(awk '/^jobs:/ { on = 1; next } on && /^  [^ #][^:]*:/ { sub(/^  /, ""); sub(/:.*/, ""); print }' "$wf")
 done
 
 gaps=()
