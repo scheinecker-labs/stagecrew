@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Usage: scripts/diff-smells <repo-path> <base> <head>
 # Reports, on the lines git diff <base>...<head> adds: comments matching history_marker, literals
-#   added min_repeats times or more, the comment-to-code ratio per file and in total. Comment syntax
-#   comes from the file extension (syntax_by_extension); other files are skipped. Prints
+#   added min_repeats times or more (the empty strings "" and '' not counted), the comment-to-code
+#   ratio per file and in total. Comment syntax comes from the file extension (syntax_by_extension);
+#   other files are skipped. Prints
 #   {findings: [{file, line, kind, detail}], ratio: {total, files: {<file>: <ratio>}}, skipped}.
 # Exit: 0 report printed, findings included; 3 unavailable, one line on stderr only.
 set -euo pipefail
@@ -67,7 +68,11 @@ records=$(awk -v table="$syntax_by_extension" -v expansion="$shell_expansion" '
       if (q != "") {
         if (c == "\\" && !(syntax == "sh" && q == "\047")) { buf = buf substr(t, i, 2); i += 2; continue }
         if (c != q) buf = buf c
-        else { if (!(syntax == "sh" && q == "\"" && buf ~ expansion)) literal("s", buf); q = "" }
+        else {
+          # Empty double- and single-quoted strings name nothing; an empty backtick literal is counted.
+          if (!(syntax == "sh" && q == "\"" && buf ~ expansion) && !(buf == "" && q != "`")) literal("s", buf)
+          q = ""
+        }
         i++; continue
       }
       if (c == "\\") { code = 1; i += 2; continue }

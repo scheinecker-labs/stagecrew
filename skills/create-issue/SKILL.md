@@ -22,8 +22,8 @@ file.
      criterion, verbatim.
    - **Files to Touch**: every path the change touches, in backticks; paths that do not exist yet
      go under `### New`.
-   - **Test Plan**: every line that starts with a test file names how it runs: a layer name or
-     command of `test_layers`, or `CI job` and the job; a line without one says
+   - **Test Plan**: every list line whose first backticked token is a test file names how it runs:
+     a layer name or command of `test_layers`, or `CI job` and the job; a line without one says
      `manual verification` and its steps. For a change that crosses a component boundary or
      changes user-visible behaviour, propose a test in the layer named `integration` of
      `test_layers`; when the author declines it, the Test Plan states the decline.

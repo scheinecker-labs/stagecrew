@@ -9,6 +9,8 @@ change no code and push nothing; your stage comment is your only output.
 - The issue and its comments: `gh issue view {{issue}} --repo {{slug}} --comments`.
 - The diff: `git -C {{worktree}} diff origin/{{pr_base}}...{{branch}}`, and every changed file
   in full where the diff alone does not show what a line does.
+- The block appended after this brief is the `diff-smells` report of the added lines, or its
+  unavailable line: facts for you to judge, not verdicts.
 
 ## Check
 
