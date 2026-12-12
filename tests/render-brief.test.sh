@@ -95,13 +95,11 @@ says "critic: lens in order" "$critic" '1. correct;' '2. tested at the layer the
   '5. no abstraction with a single implementation;' '6. nothing the criteria do not require.'
 says "critic: old names" "$critic" 'For a renamed or removed name, search for the old name outside the diff.'
 says "critic: concrete case" "$critic" 'Every finding names a concrete case as `file:line`'
-says "critic: built-in reviews" "$critic" \
-  "\`/code-review high\` on \`feature/parser-5\` against \`$(jq -r .pr_base "$root/stagecrew.json")\` in \`/tmp/example-worktree\`" \
+says "critic: built-in reviews" "$critic" 'Run them from inside the worktree: `cd /tmp/example-worktree` first' \
+  "\`/code-review high\` on \`feature/parser-5\` against \`$(jq -r .pr_base "$root/stagecrew.json")\`" \
   'never `max` or `ultra`' '`/security-review` when the diff touches a file other than `*.md` or `docs/**`' \
-  'run it only when your session directory is `/tmp/example-worktree`' \
-  'write `built-in reviews: /security-review unavailable — <reason>`' \
   'A finding you confirm becomes a REVISE item with its `file:line`' 'one you reject is listed with the reason' \
-  'When you can run neither' 'write `built-in reviews: unavailable — <reason>`'
+  'When you cannot run one or both, review without it' 'write `built-in reviews: unavailable — <reason>`'
 says "critic: deferred forms" "$critic" 'one of the only two forms you may use: `check: <name>`' '`pr-body: <text>`'
 
 review_heading='## Review rules'

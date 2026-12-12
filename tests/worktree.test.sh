@@ -123,15 +123,18 @@ for change in staged unstaged untracked hidden-untracked ignored-tracked assume-
   expect "cleanup once the $change change is gone" .removed true
 done
 
-# A worktree with a submodule that has a nested one; protocol.file.allow lets git clone local submodules.
-git init --quiet "$work/nested"
-echo content >"$work/nested/nested-file"
-git -C "$work/nested" add nested-file
-git -C "$work/nested" commit --quiet -m "nested content"
+run "create for a locked worktree" 0 in_run create "$checkout" 13 --branch "$branch"
+git -C "$checkout" worktree lock "$path"
+kept_case "a lock" "$path/stagecrew.json"
+[[ $err == *"git refused"* ]] || fail "cleanup with a lock: stderr does not say git refused: $err"
+git -C "$checkout" worktree unlock "$path"
+run "cleanup once unlocked" 0 in_run cleanup
+! grep -nE 'worktree remove[^#]*(--force|[[:space:]]-f)' "$worktree" || fail "scripts/worktree passes --force to worktree remove"
+
+# A clean worktree with a checked-out submodule; protocol.file.allow lets git clone a local one.
 git init --quiet "$work/sub"
 echo content >"$work/sub/sub-file"
 git -C "$work/sub" add sub-file
-git -C "$work/sub" -c protocol.file.allow=always submodule --quiet add "$work/nested" nested
 git -C "$work/sub" commit --quiet -m "submodule content"
 scratch=$work/scratch-sub
 git clone --quiet --branch dev "$work/origin.git" "$scratch"
@@ -140,42 +143,14 @@ git -C "$scratch" -c protocol.file.allow=always submodule --quiet add "$work/sub
 git -C "$scratch" commit --quiet -m "add a submodule"
 git -C "$scratch" push --quiet origin feature/sub-14
 branch=feature/sub-14
-populate() { git -C "$path" -c protocol.file.allow=always submodule --quiet update --init --recursive "$@"; }
-for change in ignored-submodule sub-config-untracked global-config-untracked nested-ignored unpushed-submodule-commit \
-  unpopulated-submodule; do
-  run "create with a submodule for $change" 0 in_run create "$checkout" 14 --branch "$branch"
-  path=$run_dir/worktree-14 file=$run_dir/worktree-14/sub/notes.txt
-  [ "$change" = unpopulated-submodule ] || populate
-  case $change in
-    ignored-submodule) git -C "$checkout" config submodule.sub.ignore all && file=$path/sub/sub-file && echo work >>"$file" ;;
-    sub-config-untracked) git -C "$path/sub" config status.showUntrackedFiles no && echo work >"$file" ;;
-    global-config-untracked) git config --global status.showUntrackedFiles no && echo work >"$file" ;;
-    nested-ignored)
-      git -C "$path/sub" config submodule.nested.ignore all
-      file=$path/sub/nested/nested-file && echo work >>"$file" ;;
-    unpushed-submodule-commit)
-      git -C "$path/sub" commit --quiet --allow-empty -m "only here" && file=$path/sub/.git
-      git -C "$path" add sub && git -C "$path" commit --quiet -m "point at it" ;;
-    unpopulated-submodule) echo work >"$file" ;;
-  esac
-  kept_case "$change" "$file"
-  [ -d "$path" ] || continue
-  git -C "$checkout" config --unset submodule.sub.ignore || true
-  git config --global --unset status.showUntrackedFiles || true
-  rm -f "$path/sub/notes.txt"
-  git -C "$path" reset --quiet --hard "origin/$branch"
-  populate --force
-  git -C "$path/sub" config --unset submodule.nested.ignore || true
-  git -C "$path/sub" config --unset status.showUntrackedFiles || true
-  run "cleanup once the $change change is gone" 0 in_run cleanup
-  expect "cleanup once the $change change is gone" .removed true
-done
-run "create with a checked-out submodule" 0 in_run create "$checkout" 14 --branch "$branch"
+run "create with a submodule" 0 in_run create "$checkout" 14 --branch "$branch"
 path=$run_dir/worktree-14
-populate
-run "cleanup of a clean worktree with a submodule" 0 in_run cleanup
-expect "cleanup of a clean worktree with a submodule" .removed true
-[ ! -e "$path" ] && ! registered "$path" || fail "cleanup of a clean worktree with a submodule: $path is still there"
+git -C "$path" -c protocol.file.allow=always submodule --quiet update --init
+[ -z "$(git -C "$path" status --porcelain)" ] || fail "create with a submodule: the worktree is not clean"
+kept_case "a submodule" "$path/sub/sub-file"
+[[ $err == *"contains submodules"* ]] || fail "cleanup with a submodule: stderr does not say contains submodules: $err"
+git -C "$checkout" worktree remove --force --force "$path"
+rm -f "$run_dir/worktree.json"
 
 push_branch feature/foreign-9 "$foreign_email"
 run "foreign commits" 2 in_run create "$checkout" 9 --branch feature/foreign-9
