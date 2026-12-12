@@ -65,7 +65,11 @@ printf '%s\n' "$filled" >"$work/filled/stagecrew.json"
 run filled 0 "$check" "$work/filled"
 for name in "${mandatory[@]}"; do
   mkdir -p "$work/without-$name"
-  jq --arg key "$name" 'delpaths([$key | split(".")])' "$work/filled/stagecrew.json" >"$work/without-$name/stagecrew.json"
+  if ! jq --arg key "$name" 'delpaths([$key | split(".")])' "$work/filled/stagecrew.json" \
+    >"$work/without-$name/stagecrew.json" 2>"$work/stderr"; then
+    fail "without-$name: filled stagecrew.json is not valid JSON: $(<"$work/stderr")"
+    continue
+  fi
   run "without-$name" 2 "$check" "$work/without-$name"
   jq -e --arg key "$name" '.missing | index($key) != null' <<<"$out" >/dev/null 2>&1 ||
     fail "without-$name: .missing does not name $name: $out"
