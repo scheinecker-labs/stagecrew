@@ -1,0 +1,17 @@
+# {{repository}}
+
+## Purpose
+
+What this repository is for and what it deliberately does not do, in a short paragraph.
+
+## Layout
+
+Where things live: one line per top-level folder or file a change is likely to touch.
+
+## Conventions
+
+How code is written here: language and style, error handling, where values live, how tests are run.
+
+## Review rules
+
+List only rules specific to this repository, one per line; the Critic brief already carries the general review lens.
