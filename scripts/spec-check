@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Usage: scripts/spec-check <repo-path> (--body-file <file> | --issue <slug> <issue>)
+# Checks the structure of an issue body: each of required_sections is a level-2 heading with
+#   content; each non-blank line under Acceptance Criteria starts with "- [ ] " or "- [x] "; each
+#   backticked token on a Files to Touch list line is tracked in <repo-path>, as a file or a
+#   directory, or sits under "### New", and a missing one gets up to max_proposals tracked files of
+#   its directory, ranked by the common prefix of the basenames less extension (one character at
+#   least), ties in path order; a Test Plan list line whose first backticked token is a test file
+#   (scripts/test-file-rule) names a backticked layer name or command of standards.test_layers
+#   (scripts/config-check), or "CI job" and a backticked job of a .github/workflows/*.yml, unless
+#   it contains "manual verification" in any case. Lines inside a code fence are never headings
+#   or list lines. Prints {gaps: [{section, line, problem, proposals}]}, line null for a missing
+#   section.
+# Exit: 0 no gap; 2 gaps listed; 3 unavailable (usage, git, gh or jq missing, not a git checkout,
+#   an unreadable body, scripts/config-check failing), one line on stderr only.
+set -euo pipefail
+case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
+. "$here/test-file-rule"
+usage="usage: spec-check <repo-path> (--body-file <file> | --issue <slug> <issue>)"
+required_sections=("Idea" "Spec" "Acceptance Criteria" "Files to Touch" "Test Plan" "Out of Scope")
+ac_section="Acceptance Criteria"
+files_section="Files to Touch"
+plan_section="Test Plan"
+new_heading=New
+max_proposals=3
+checkbox='^- \[[ x]\] '
+list_line='^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]'
+fence='^[[:space:]]*(```|~~~)'
+backticked='`[^`]+`'
+ci_job='CI job `[^`]+`'
+exempt='manual verification'
+
+unavailable() { echo "spec-check: unavailable: $1" >&2; exit 3; }
+repo=${1:-}
+[ "$#" -ge 3 ] || unavailable "$usage"
+for tool in git jq; do command -v "$tool" >/dev/null 2>&1 || unavailable "$tool not found"; done
+case "$2 $#" in
+  "--body-file 3") body=$(cat -- "$3" 2>/dev/null) || unavailable "unreadable body: $3" ;;
+  "--issue 4")
+    command -v gh >/dev/null 2>&1 || unavailable "gh not found"
+    body=$(gh issue view "$4" --repo "$3" --json body 2>/dev/null | jq -er '.body | strings') \
+      || unavailable "unreadable body of issue $3#$4" ;;
+  *) unavailable "$usage" ;;
+esac
+git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1 || unavailable "not a git checkout: $repo"
+config=$("$here/config-check" "$repo" 2>/dev/null) || unavailable "scripts/config-check $repo failed"
+
+declare -A tracked=() execution_paths=() jobs=()
+mapfile -d '' -t files < <(git -C "$repo" ls-files -z)
+for f in "${files[@]}"; do
+  tracked[$f]=1
+  while [[ $f == */* ]]; do f=${f%/*}; tracked[$f/]=1; done
+done
+while IFS= read -r p; do execution_paths[$p]=1; done < <(jq -r '.standards.test_layers[] | .name, .command' <<<"$config")
+for wf in "$repo"/.github/workflows/*.yml; do
+  [ -f "$wf" ] || continue
+  while IFS= read -r j; do jobs[$j]=1; done < <(awk '/^jobs:/ { on = 1; next } on && /^  [^ #][^:]*:/ { sub(/^  /, ""); sub(/:.*/, ""); print }' "$wf")
+done
+
+gaps=()
+# Usage: gap <section> <line|null> <problem> [<proposal>...]
+gap() { gaps+=("$(jq -nc --arg s "$1" --argjson l "$2" --arg p "$3" '{section: $s, line: $l, problem: $p, proposals: $ARGS.positional}' --args "${@:4}")"); }
+tokens() { grep -oE -- "$backticked" <<<"$1" | sed 's/^`//; s/`$//' || true; }
+stem() { local b=${1##*/}; [[ $b == ?*.* ]] && b=${b%.*}; printf '%s' "$b"; }
+
+# Usage: proposals <path>; prints the tracked files of its directory closest to it, best first.
+proposals() {
+  local dir='' want f s i=0 n
+  [[ $1 == */* ]] && dir=${1%/*}
+  want=$(stem "$1")
+  for f in "${files[@]}"; do
+    i=$((i + 1))
+    if [[ $f == */* ]]; then [ "${f%/*}" = "$dir" ] || continue; else [ -z "$dir" ] || continue; fi
+    s=$(stem "$f") n=0
+    while [ "$n" -lt "${#s}" ] && [ "${s:n:1}" = "${want:n:1}" ]; do n=$((n + 1)); done
+    [ "$n" -eq 0 ] || printf '%s\t%s\t%s\n' "$n" "$i" "$f"
+  done | sort -t $'\t' -k1,1nr -k2,2n | head -n "$max_proposals" | cut -f3
+}
+
+check_paths() {
+  local t
+  while IFS= read -r t; do
+    [ -n "$t" ] || continue
+    t=${t#./} t=${t%/}
+    [ -n "${tracked[$t]:-}" ] || [ -n "${tracked[$t/]:-}" ] && continue
+    mapfile -t near < <(proposals "$t")
+    gap "$files_section" "$n" "not tracked and not under ### $new_heading: $t" "${near[@]+"${near[@]}"}"
+  done < <(tokens "$1")
+}
+
+check_plan() {
+  local first t
+  first=$(tokens "$1" | head -n 1)
+  [ -n "$first" ] && is_test_file "$first" || return 0
+  [[ ${1,,} == *"$exempt"* ]] && return 0
+  while IFS= read -r t; do [ -n "${execution_paths[$t]:-}" ] && return 0; done < <(tokens "$1")
+  while IFS= read -r t; do
+    t=${t#*\`} t=${t%\`}
+    [ -n "${jobs[$t]:-}" ] && return 0
+  done < <(grep -oE -- "$ci_job" <<<"$1" || true)
+  gap "$plan_section" "$n" "test file $first names no execution path: a test layer, CI job \`<job>\` or manual verification"
+}
+
+declare -A heading_line=() has_content=()
+section='' sub='' in_fence=0 n=0
+while IFS= read -r line; do
+  n=$((n + 1)) line=${line%$'\r'} listed=0
+  if [[ $line =~ $fence ]]; then in_fence=$((1 - in_fence)); elif ((!in_fence)); then
+    if [[ $line =~ ^##[[:space:]]+(.*[^[:space:]]) ]]; then
+      section=${BASH_REMATCH[1]} sub=''
+      [ -n "${heading_line[$section]:-}" ] || heading_line[$section]=$n
+      continue
+    fi
+    [[ $line =~ ^###[[:space:]]+(.*[^[:space:]]) ]] && sub=${BASH_REMATCH[1]}
+    [[ $line =~ $list_line ]] && listed=1
+  fi
+  [[ $line =~ [^[:space:]] ]] || continue
+  [ -z "$section" ] || has_content[$section]=1
+  case $section in
+    "$ac_section") [[ $line =~ $checkbox ]] || gap "$ac_section" "$n" "not a checkbox line" ;;
+    "$files_section") ((listed)) && [ "$sub" != "$new_heading" ] && check_paths "$line" ;;
+    "$plan_section") ((listed)) && check_plan "$line" ;;
+  esac
+done <<<"$body"
+
+for s in "${required_sections[@]}"; do
+  if [ -z "${heading_line[$s]:-}" ]; then gap "$s" null "missing heading ## $s"
+  elif [ -z "${has_content[$s]:-}" ]; then gap "$s" "${heading_line[$s]}" "empty section"; fi
+done
+printf '%s\n' "${gaps[@]+"${gaps[@]}"}" | jq -s '{gaps: sort_by(.line // 0)}'
+[ "${#gaps[@]}" -eq 0 ] || exit 2
