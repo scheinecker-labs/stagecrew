@@ -11,6 +11,7 @@ failures=0
 own_email=1+loop@users.noreply.github.com
 foreign_email=2+someone@users.noreply.github.com
 export GIT_AUTHOR_NAME=Loop GIT_COMMITTER_NAME=Loop GIT_AUTHOR_EMAIL=$own_email GIT_COMMITTER_EMAIL=$own_email
+export GIT_CONFIG_GLOBAL=$work/gitconfig
 
 fail() { echo "not ok: $*"; failures=$((failures + 1)); }
 
@@ -72,34 +73,65 @@ git -C "$checkout" show-ref --verify --quiet refs/heads/operator-branch || fail 
 run "cleanup again" 0 in_run cleanup
 expect "cleanup again" .removed false
 
-dirty_branch=feature/dirty-13
-for change in staged unstaged untracked hidden-untracked; do
-  run "create for a $change change" 0 in_run create "$checkout" 13 --branch "$dirty_branch"
-  path=$run_dir/worktree-13
+# Usage: kept_case <name> <path>; the last cleanup must exit 4 and keep the worktree, record, branch and <path>.
+kept_case() {
+  run "cleanup with $1" 4 in_run cleanup
+  [[ $err == *"$path"* ]] || fail "cleanup with $1: stderr does not name $path: $err"
+  [ -d "$path" ] && registered "$path" || fail "cleanup with $1: the worktree is gone"
+  [ -e "$2" ] || fail "cleanup with $1: $2 is gone"
+  [ -f "$run_dir/worktree.json" ] || fail "cleanup with $1: the record is gone"
+  git -C "$checkout" show-ref --verify --quiet "refs/heads/$branch" || fail "cleanup with $1: $branch is gone"
+}
+
+# Each case hides its change from a plain git status where git allows; the fsmonitor hook reports no change.
+printf '#!/bin/sh\nexit 0\n' >"$work/fsmonitor-hook"
+chmod +x "$work/fsmonitor-hook"
+echo stagecrew.json >"$work/excludes"
+branch=feature/dirty-13
+for change in staged unstaged untracked hidden-untracked ignored-tracked assume-unchanged skip-worktree \
+  fsmonitor detached-commit; do
+  run "create for a $change change" 0 in_run create "$checkout" 13 --branch "$branch"
+  path=$run_dir/worktree-13 file=$run_dir/worktree-13/stagecrew.json
   case $change in
-    staged) echo work >"$path/new-file" && git -C "$path" add new-file ;;
-    unstaged) echo work >>"$path/stagecrew.json" ;;
-    untracked) echo work >"$path/new-file" ;;
-    hidden-untracked) git -C "$checkout" config status.showUntrackedFiles no && echo work >"$path/new-file" ;;
+    staged) file=$path/new-file && echo work >"$file" && git -C "$path" add new-file ;;
+    unstaged) echo work >>"$file" ;;
+    untracked) file=$path/new-file && echo work >"$file" ;;
+    hidden-untracked) git -C "$checkout" config status.showUntrackedFiles no && file=$path/new-file && echo work >"$file" ;;
+    ignored-tracked) git -C "$checkout" config core.excludesFile "$work/excludes" && echo work >>"$file" ;;
+    assume-unchanged) git -C "$path" update-index --assume-unchanged stagecrew.json && echo work >>"$file" ;;
+    skip-worktree)
+      git -C "$checkout" config sparse.expectFilesOutsideOfPatterns true
+      git -C "$path" update-index --skip-worktree stagecrew.json && echo work >>"$file" ;;
+    fsmonitor)
+      git -C "$checkout" config core.fsmonitor "$work/fsmonitor-hook"
+      git -C "$checkout" config core.fsmonitorHookVersion 1
+      git -C "$path" status --porcelain >/dev/null && echo work >>"$file" ;;
+    detached-commit) git -C "$path" switch --quiet --detach && git -C "$path" commit --quiet --allow-empty -m "detached" ;;
   esac
-  run "cleanup with a $change change" 4 in_run cleanup
-  [[ $err == *"$path"* ]] || fail "cleanup with a $change change: stderr does not name $path: $err"
-  [ -d "$path" ] && registered "$path" || fail "cleanup with a $change change: the worktree is gone"
-  [ -f "$run_dir/worktree.json" ] || fail "cleanup with a $change change: the record is gone"
-  git -C "$checkout" show-ref --verify --quiet "refs/heads/$dirty_branch" \
-    || fail "cleanup with a $change change: $dirty_branch is gone"
+  kept_case "a $change change" "$file"
   [ -d "$path" ] || continue
+  for key in status.showUntrackedFiles core.excludesFile sparse.expectFilesOutsideOfPatterns core.fsmonitor \
+    core.fsmonitorHookVersion; do
+    git -C "$checkout" config --unset "$key" || true
+  done
+  git -C "$path" update-index --no-assume-unchanged stagecrew.json
+  git -C "$path" update-index --no-skip-worktree stagecrew.json
+  git -C "$path" switch --quiet --force "$branch"
   git -C "$path" reset --quiet --hard
   git -C "$path" clean --quiet --force
   run "cleanup once the $change change is gone" 0 in_run cleanup
   expect "cleanup once the $change change is gone" .removed true
 done
-git -C "$checkout" config --unset status.showUntrackedFiles
 
-# A worktree with a checked-out submodule; protocol.file.allow lets git clone the local submodule.
+# A worktree with a submodule that has a nested one; protocol.file.allow lets git clone local submodules.
+git init --quiet "$work/nested"
+echo content >"$work/nested/nested-file"
+git -C "$work/nested" add nested-file
+git -C "$work/nested" commit --quiet -m "nested content"
 git init --quiet "$work/sub"
 echo content >"$work/sub/sub-file"
 git -C "$work/sub" add sub-file
+git -C "$work/sub" -c protocol.file.allow=always submodule --quiet add "$work/nested" nested
 git -C "$work/sub" commit --quiet -m "submodule content"
 scratch=$work/scratch-sub
 git clone --quiet --branch dev "$work/origin.git" "$scratch"
@@ -107,15 +139,40 @@ git -C "$scratch" switch --quiet -c feature/sub-14
 git -C "$scratch" -c protocol.file.allow=always submodule --quiet add "$work/sub" sub
 git -C "$scratch" commit --quiet -m "add a submodule"
 git -C "$scratch" push --quiet origin feature/sub-14
-run "create with a submodule" 0 in_run create "$checkout" 14 --branch feature/sub-14
+branch=feature/sub-14
+populate() { git -C "$path" -c protocol.file.allow=always submodule --quiet update --init --recursive "$@"; }
+for change in ignored-submodule sub-config-untracked global-config-untracked nested-ignored unpushed-submodule-commit \
+  unpopulated-submodule; do
+  run "create with a submodule for $change" 0 in_run create "$checkout" 14 --branch "$branch"
+  path=$run_dir/worktree-14 file=$run_dir/worktree-14/sub/notes.txt
+  [ "$change" = unpopulated-submodule ] || populate
+  case $change in
+    ignored-submodule) git -C "$checkout" config submodule.sub.ignore all && file=$path/sub/sub-file && echo work >>"$file" ;;
+    sub-config-untracked) git -C "$path/sub" config status.showUntrackedFiles no && echo work >"$file" ;;
+    global-config-untracked) git config --global status.showUntrackedFiles no && echo work >"$file" ;;
+    nested-ignored)
+      git -C "$path/sub" config submodule.nested.ignore all
+      file=$path/sub/nested/nested-file && echo work >>"$file" ;;
+    unpushed-submodule-commit)
+      git -C "$path/sub" commit --quiet --allow-empty -m "only here" && file=$path/sub/.git
+      git -C "$path" add sub && git -C "$path" commit --quiet -m "point at it" ;;
+    unpopulated-submodule) echo work >"$file" ;;
+  esac
+  kept_case "$change" "$file"
+  [ -d "$path" ] || continue
+  git -C "$checkout" config --unset submodule.sub.ignore || true
+  git config --global --unset status.showUntrackedFiles || true
+  rm -f "$path/sub/notes.txt"
+  git -C "$path" reset --quiet --hard "origin/$branch"
+  populate --force
+  git -C "$path/sub" config --unset submodule.nested.ignore || true
+  git -C "$path/sub" config --unset status.showUntrackedFiles || true
+  run "cleanup once the $change change is gone" 0 in_run cleanup
+  expect "cleanup once the $change change is gone" .removed true
+done
+run "create with a checked-out submodule" 0 in_run create "$checkout" 14 --branch "$branch"
 path=$run_dir/worktree-14
-git -C "$path" -c protocol.file.allow=always submodule --quiet update --init
-git -C "$checkout" config submodule.sub.ignore all
-echo work >>"$path/sub/sub-file"
-run "cleanup with a change in an ignored submodule" 4 in_run cleanup
-[ -f "$path/sub/sub-file" ] || fail "cleanup with a change in an ignored submodule: the worktree is gone"
-git -C "$checkout" config --unset submodule.sub.ignore
-[ -d "$path/sub" ] && git -C "$path/sub" checkout --quiet -- sub-file
+populate
 run "cleanup of a clean worktree with a submodule" 0 in_run cleanup
 expect "cleanup of a clean worktree with a submodule" .removed true
 [ ! -e "$path" ] && ! registered "$path" || fail "cleanup of a clean worktree with a submodule: $path is still there"

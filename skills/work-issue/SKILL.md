@@ -81,7 +81,7 @@ time does not count against the wallclock.
   `scripts/claim release <slug> <issue> --agent-id <agent> --reason "<reason>"`, the reason
   being `next-step`'s or the failing script's stderr line, and `scripts/worktree cleanup`. A
   release where this run holds no claim posts nothing. Cleanup exit 4: the worktree holds
-  uncommitted work and stays, with its branch; never force it.
+  uncommitted or unpushed work and stays, with its branch; never force it.
 
 Report to the owner: the action, its reason, the round, the last stage comment, and after a
 cleanup exit 4 the worktree's path from its stderr line.
