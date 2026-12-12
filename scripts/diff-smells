@@ -25,10 +25,15 @@ for ref in "$base" "$head"; do
   git -C "$repo" rev-parse --verify --quiet "$ref^{commit}" >/dev/null || unavailable "unknown revision: $ref"
 done
 
+git -C "$repo" merge-base "$base" "$head" >/dev/null 2>&1 || unavailable "no merge base: $base $head"
+
+# Tool stderr is discarded so that exit 3 prints exactly the one unavailable line.
+diff_failed="git diff $base...$head failed"
 diff_args=(-c core.quotePath=false -C "$repo" diff --no-color --no-ext-diff --no-textconv
   --src-prefix=a/ --dst-prefix=b/ "$base...$head")
-names=$(git "${diff_args[@]}" --name-only --diff-filter=d) || unavailable "git diff $base...$head failed"
-patch=$(git "${diff_args[@]}" -U0) || unavailable "git diff $base...$head failed"
+names=$(git "${diff_args[@]}" --name-only --diff-filter=d 2>/dev/null) || unavailable "$diff_failed"
+patch=$(git "${diff_args[@]}" -U0 2>/dev/null) || unavailable "$diff_failed"
+mapfile -t name_list <<<"$names"
 
 # One record per added line of a supported file, "A file line comment-only non-blank comment-text",
 # and one per literal in its code, "L file line s|n literal"; fields are tab-separated.
@@ -99,9 +104,11 @@ records=$(awk -v table="$syntax_by_extension" -v expansion="$shell_expansion" '
     blank = (t ~ /^[ \t\r]*$/)
     printf "A\t%s\t%d\t%d\t%d\t%s\n", file, line, (!blank && comment != "" && !code), !blank, comment
     line++
-  }' <<<"$patch") || unavailable "cannot parse the diff"
+  }' 2>/dev/null <<<"$patch") || unavailable "cannot parse the diff"
 
-jq -n -R --arg names "$names" --arg table "$syntax_by_extension" --arg marker "$history_marker" \
+# The changed files reach jq on stdin as "N file" records, since one argument is size-capped.
+{ printf 'N\t%s\n' "${name_list[@]}"; printf '%s\n' "$records"; } |
+jq -n -R --arg table "$syntax_by_extension" --arg marker "$history_marker" \
   --arg history "$history_kind" --arg repeated "$literal_kind" --argjson min "$min_repeats" \
   --arg ignored "$ignored_numbers" '
   def rounded: . * 100 | round / 100;
@@ -126,7 +133,7 @@ jq -n -R --arg names "$names" --arg table "$syntax_by_extension" --arg marker "$
        | {total: (($files | map(.comments) | add // 0) as $c | ($files | map(.lines) | add // 0) as $n
             | if $n > 0 then $c / $n | rounded else 0 end),
           files: ($files | map({(.file): (.comments / .lines | rounded)}) | add // {})}),
-     skipped: [$names | split("\n")[] | select(. != "")
+     skipped: [$records[] | select(.[0] == "N") | .[1:] | join("\t") | select(. != "")
        | select(split("/") | last | (test("\\.") and ((split(".") | last | ascii_downcase) as $e
            | $exts | any(. == $e))) | not)] | sort}
-  ' <<<"$records" || unavailable "cannot build the report"
+  ' 2>/dev/null || unavailable "cannot build the report"

@@ -14,6 +14,7 @@ failures=0
 history='"history"'
 repeated='"repeated-literal"'
 unavailable_prefix='diff-smells: unavailable: '
+history_at="[.findings[] | select(.kind == $history) | \"\(.file):\(.line)\"]"
 
 fail() { echo "not ok: $*"; failures=$((failures + 1)); }
 
@@ -47,27 +48,52 @@ put() {
   printf '%s\n' "$@" >"$repo/$file"
 }
 
+# Usage: commit <message>; commits everything in $repo.
+commit() {
+  git -C "$repo" add -A
+  git -C "$repo" commit --quiet -m "$1"
+}
+
 # Usage: smells <name>; commits $repo as the head and runs diff-smells on HEAD~ against HEAD.
 smells() {
-  git -C "$repo" add -A
-  git -C "$repo" commit --quiet -m head
+  commit head
   run "$1" 0 "$smells" "$repo" HEAD~ HEAD
+}
+
+# Usage: one_line <name>; the last run printed nothing on stdout and one unavailable line on stderr.
+one_line() {
+  [ -z "$out" ] || fail "$1: stdout $out"
+  [ "$(wc -l <"$work/stderr")" -eq 1 ] && [[ $err == "$unavailable_prefix"* ]] ||
+    fail "$1: stderr is not one unavailable line: $err"
 }
 
 fixture history
 put fix.sh 'x=2' '# fixed in round 2'
 put see.js 'let y = 2;' '// see #12'
 smells history
-expect history "[.findings[] | select(.kind == $history) | \"\(.file):\(.line)\"]" '["fix.sh:2","see.js:2"]'
+expect history "$history_at" '["fix.sh:2","see.js:2"]'
+
+fixture markers
+put marks.py 'x = 2' '# PREVIOUSLY this did X' '# no longer needed' '# per ADR-13' '# per ADR 14' \
+  '# per docs/adr/0013-x.md' '# Round 3 cleanup' 'y = "see #12, previously"'
+put marks.js 'let previously = 2;'
+smells markers
+expect markers "$history_at" '["marks.py:2","marks.py:3","marks.py:4","marks.py:5","marks.py:6","marks.py:7"]'
 
 fixture context
 put ctx.sh '# fixed in round 2' 'x=2'
-git -C "$repo" add -A
-git -C "$repo" commit --quiet -m context
+commit context
 put ctx.sh '# fixed in round 2' 'x=2' 'y=3'
 smells context
 expect context '.findings' '[]'
 expect context '.ratio.files' '{"ctx.sh":0}'
+
+fixture modified
+put mod.sh 'a=x' 'b=y' 'c=z' 'd=w'
+commit modified
+put mod.sh 'a=x' 'b=y' '# round 4' 'c=z' 'd=w' 'e=v' '# no longer used'
+smells modified
+expect modified "$history_at" '["mod.sh:3","mod.sh:7"]'
 
 fixture literals
 put lit.sh 'a="three"' 'b="three"' 'n=7' 'z=0' 'z=0' 'z=0' 'o=1' 'o=1' 'o=1' 'echo "$v" "${v}" "$1"' 'echo "$v" "${v}" "$1"' 'echo "$v" "${v}" "$1"'
@@ -94,17 +120,23 @@ put lang.js 'log("// js string");' 'let x = 2; // see #7' '/* js comment */'
 put lang.ts 'const s: string = "/* ts string */";' 'let x = 2; /* see #7 */' '// ts comment'
 put lang.go 's := `// go string`' 'x := 2 // see #7' '/* go' '   comment */'
 smells languages
-expect languages "[.findings[] | select(.kind == $history) | \"\(.file):\(.line)\"]" \
-  '["lang.go:2","lang.js:2","lang.py:2","lang.sh:2","lang.ts:2"]'
+expect languages "$history_at" '["lang.go:2","lang.js:2","lang.py:2","lang.sh:2","lang.ts:2"]'
 expect languages '.ratio.files' '{"lang.go":0.5,"lang.js":0.33,"lang.py":0.33,"lang.sh":0.33,"lang.ts":0.33}'
 expect languages '.skipped' '[]'
 
 fixture unavailable
 run "no arguments" 3 "$smells"
+one_line "no arguments"
 run "not a repository" 3 env GIT_CEILING_DIRECTORIES="$work" "$smells" "$work/tmp" HEAD~ HEAD
+one_line "not a repository"
 run "unknown revision" 3 "$smells" "$repo" missing HEAD
-[ -z "$out" ] || fail "unknown revision: stdout $out"
-[[ $err == "$unavailable_prefix"* && $err != *$'\n'* ]] || fail "unknown revision: stderr is not one line: $err"
+one_line "unknown revision"
+first=$(git -C "$repo" rev-parse HEAD)
+git -C "$repo" checkout --quiet --orphan other
+git -C "$repo" commit --quiet --allow-empty -m other
+run "no merge base" 3 "$smells" "$repo" "$first" other
+one_line "no merge base"
+[ "$err" = "${unavailable_prefix}no merge base: $first other" ] || fail "no merge base: stderr $err"
 
 [ "$failures" -eq 0 ] && echo "diff-smells: all passed"
 exit $((failures > 0))
