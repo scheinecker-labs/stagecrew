@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Usage: scripts/release-notes-check <notes-file> [--howto <file>]
+# Checks a notes file against a practice file (default docs/release-notes/HOWTO.md): the "- <term>"
+#   lines of its "## Deny list" and the "- <heading>" lines of its "## Required sections". A section
+#   ends at the next "# " or "## " heading; "###" sub-headings stay inside it.
+# A term matches on any notes line, case-insensitively, literally and as whole words: the characters
+#   around it are not [A-Za-z0-9_], or are the line's start or end. A heading is a "## <text>" line,
+#   trailing whitespace trimmed, case-sensitive; without "## Required sections" it is not checked.
+# Prints <notes-file>:<line>: deny: <term> and <notes-file>:<line>: section-order: <heading> (a
+#   required heading before one listed earlier) by line, then <notes-file>: missing-section: <heading>.
+# Exit: 0 clean, no output; 1 findings; 3 unavailable (usage, practice file missing or without
+#   "## Deny list", notes unreadable), one line on stderr only.
+set -euo pipefail
+shopt -s globasciiranges
+unavailable() { echo "release-notes-check: unavailable: $1" >&2; exit 3; }
+usage() { unavailable "usage: release-notes-check <notes-file> [--howto <file>]"; }
+default_howto=docs/release-notes/HOWTO.md
+deny_section='Deny list'
+required_section='Required sections'
+heading_re='^## +(.*)$'
+section_end_re='^##?( |$)'
+item_re='^- +(.*)$'
+
+notes='' howto=$default_howto
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --howto) [ "$#" -ge 2 ] || usage; howto=$2; shift 2 ;;
+    -*) usage ;;
+    *) [ -z "$notes" ] || usage; notes=$1; shift ;;
+  esac
+done
+[ -n "$notes" ] || usage
+[ -f "$howto" ] && [ -r "$howto" ] || unavailable "practice file not readable: $howto"
+[ -f "$notes" ] && [ -r "$notes" ] || unavailable "notes file not readable: $notes"
+
+rtrim() { trimmed=${1%"${1##*[![:space:]]}"}; }
+
+# Usage: has_word <text> <term>; 0 when <term> occurs in <text> with no word character beside it.
+has_word() {
+  local text=$1 term=$2 from=0 rest at before after
+  while rest=${text:from} && [[ $rest == *"$term"* ]]; do
+    rest=${rest%%"$term"*}
+    at=$((from + ${#rest}))
+    before='' after=${text:at+${#term}:1}
+    if [ "$at" -gt 0 ]; then before=${text:at-1:1}; fi
+    if [[ $before != [A-Za-z0-9_] && $after != [A-Za-z0-9_] ]]; then return 0; fi
+    from=$((at + 1))
+  done
+  return 1
+}
+
+deny=() required=() section='' has_deny=false
+while IFS= read -r line || [ -n "$line" ]; do
+  if [[ $line =~ $heading_re ]]; then
+    rtrim "${BASH_REMATCH[1]}"
+    section=$trimmed
+    if [ "$section" = "$deny_section" ]; then has_deny=true; fi
+  elif [[ $line =~ $section_end_re ]]; then
+    section=''
+  elif [[ $line =~ $item_re ]]; then
+    rtrim "${BASH_REMATCH[1]}"
+    if [ -z "$trimmed" ]; then continue; fi
+    case $section in
+      "$deny_section") deny+=("$trimmed") ;;
+      "$required_section") required+=("$trimmed") ;;
+    esac
+  fi
+done <"$howto"
+$has_deny || unavailable "practice file has no '## $deny_section': $howto"
+
+declare -A first_at=()
+by_line=() lineno=0
+while IFS= read -r line || [ -n "$line" ]; do
+  lineno=$((lineno + 1))
+  for term in ${deny[@]+"${deny[@]}"}; do
+    if has_word "${line,,}" "${term,,}"; then by_line[lineno]+="$notes:$lineno: deny: $term"$'\n'; fi
+  done
+  if [[ $line =~ $heading_re ]]; then
+    rtrim "${BASH_REMATCH[1]}"
+    if [ -n "$trimmed" ] && [ -z "${first_at[$trimmed]+set}" ]; then first_at[$trimmed]=$lineno; fi
+  fi
+done <"$notes"
+
+missing=''
+for i in "${!required[@]}"; do
+  heading=${required[i]}
+  if [ -z "${first_at[$heading]+set}" ]; then
+    missing+="$notes: missing-section: $heading"$'\n'
+    continue
+  fi
+  at=${first_at[$heading]}
+  for ((j = 0; j < i; j++)); do
+    if [ "${first_at[${required[j]}]:-0}" -gt "$at" ]; then
+      by_line[at]+="$notes:$at: section-order: $heading"$'\n'
+      break
+    fi
+  done
+done
+
+report=''
+for n in "${!by_line[@]}"; do report+=${by_line[n]}; done
+report+=$missing
+[ -z "$report" ] && exit 0
+printf '%s' "$report"
+exit 1
