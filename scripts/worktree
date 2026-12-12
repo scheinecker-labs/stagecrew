@@ -4,17 +4,35 @@
 # create: a worktree at <tmp_dir>/worktree-<issue> on <name>, cut from origin/<pr_base>, or from
 #   origin/<name> when that branch exists and carries only commits by commit_identity.email;
 #   prints {worktree_path, branch, base, reused} and records it in <tmp_dir>/worktree.json.
-# cleanup: removes the recorded worktree, and the local branch when create made it and it is
-#   merged; prints {worktree_path, removed, branch, branch_deleted}.
+# cleanup: removes the recorded worktree when it is clean, and the local branch when create made
+#   it and it is merged; prints {worktree_path, removed, branch, branch_deleted}.
 # Exit: 0 done; 2 refused (the remote branch has foreign commits, the local branch has commits the
 #   start point lacks, this run already has a worktree), the reason on stderr; 3 unavailable,
-#   one line on stderr only.
+#   one line on stderr only; 4 kept: the recorded worktree contains submodules, has staged,
+#   unstaged or untracked changes or commits its removal would lose (see unsaved), or git refused
+#   to remove it; it, its record and its branch stay, its path and the reason on stderr.
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 remote=origin
 
 unavailable() { echo "worktree: unavailable: $1" >&2; exit 3; }
 refused() { echo "worktree: refused: $1" >&2; exit 2; }
+kept() { echo "worktree: kept: $1" >&2; exit 4; }
+
+# Usage: unsaved <dir>; prints what removing <dir> would lose; non-zero when a git call fails.
+# The -c overrides config that hides untracked files or edits (fsmonitor). git status does not
+# report changed files flagged assume-unchanged or skip-worktree, so present ones count, as do
+# commits that only HEAD reaches.
+unsaved() {
+  local line p
+  git -c status.showUntrackedFiles=all -c core.fsmonitor=false -C "$1" status --porcelain --untracked-files=all || return
+  git -c core.quotePath=false -C "$1" ls-files -v | awk '/^[a-zS] /' | while IFS= read -r line; do
+    p=${line#??}
+    if [[ $p == \"* ]] || [ -e "$1/$p" ] || [ -L "$1/$p" ]; then echo "flagged $p"; fi
+  done || return
+  git -C "$1" rev-list -n 1 HEAD --not --branches --tags --remotes
+}
+
 for tool in git jq; do command -v "$tool" >/dev/null 2>&1 || unavailable "$tool not found"; done
 tmp_dir=${STAGECREW_TMP_DIR:-}
 [ -n "$tmp_dir" ] && [ -d "$tmp_dir" ] || unavailable "STAGECREW_TMP_DIR is not a directory: '$tmp_dir'"
@@ -30,7 +48,14 @@ if [ "${1:-}" = cleanup ] && [ "$#" -eq 1 ]; then
     || unavailable "unreadable record $record"
   removed=false deleted=false
   if git -C "$repo_path" worktree list --porcelain 2>/dev/null | grep -qxF "worktree $dir"; then
-    git -C "$repo_path" worktree remove --force "$dir" >/dev/null 2>&1 || unavailable "git worktree remove $dir failed"
+    if [ -d "$dir" ]; then
+      # git cannot remove a worktree with submodules without --force, which could lose their work.
+      subs=$(git -C "$dir" ls-files --stage 2>/dev/null | awk '$1 == 160000') || unavailable "git ls-files $dir failed"
+      [ ! -e "$dir/.gitmodules" ] && [ -z "$subs" ] || kept "$dir contains submodules"
+      changes=$(unsaved "$dir" 2>/dev/null) || unavailable "git status $dir failed"
+      [ -z "$changes" ] || kept "$dir has uncommitted or unpushed work: ${changes%%$'\n'*}"
+    fi
+    git -C "$repo_path" worktree remove "$dir" >/dev/null 2>&1 || kept "git refused to remove $dir"
     removed=true
   fi
   if [ "$created" = true ] && git -C "$repo_path" branch -d "$branch" >/dev/null 2>&1; then deleted=true; fi

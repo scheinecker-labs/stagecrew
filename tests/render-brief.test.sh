@@ -74,6 +74,64 @@ grep -qF "keep its first line unchanged across rounds" "$work/out/critic-round-1
 grep -qF "$(jq -r '.loop.verdicts.critic | keys_unsorted | join(", ")' "$fields")" "$work/out/critic-round-1.md" \
   || fail "critic: verdicts not filled from the schema"
 
+# Usage: says <name> <file> <phrase>...; the phrases occur in <file> in this order, line breaks and
+# indentation read as one space.
+says() {
+  local name=$1 text rest phrase
+  text=$(tr -s ' \n' '  ' <"$2")
+  shift 2
+  for phrase in "$@"; do
+    rest=${text#*"$phrase"}
+    [ "$rest" != "$text" ] || { fail "$name: lacks, or out of order: $phrase"; return; }
+    text=$rest
+  done
+}
+says "implementer: test duty" "$impl" 'every behaviour criterion gets a test through the real entry point' \
+  'and the test names its criterion' 'Unit tests for dense logic only' \
+  'No interface or wrapper introduced only for testability'
+critic=$work/out/critic-round-1.md
+says "critic: lens in order" "$critic" '1. correct;' '2. tested at the layer the criterion names;' \
+  '3. no history in comments;' '4. no repeated or meaningful literal without a name;' \
+  '5. no abstraction with a single implementation;' '6. nothing the criteria do not require.'
+says "critic: old names" "$critic" 'For a renamed or removed name, search for the old name outside the diff.'
+says "critic: concrete case" "$critic" 'Every finding names a concrete case as `file:line`'
+says "critic: built-in review" "$critic" \
+  "\`/code-review high\` on \`feature/parser-5\` against \`$(jq -r .pr_base "$root/stagecrew.json")\`" \
+  'never `max` or `ultra`' \
+  'A finding you confirm becomes a REVISE item with its `file:line`' 'one you reject is listed with the reason' \
+  'When you cannot run it, review without it' 'write `built-in reviews: unavailable — <reason>`'
+# A slash command reviews the session directory, never the worktree, so the brief names none it cannot run.
+for f in "$critic" "$root/skills/work-issue/stages/critic.md"; do
+  ! grep -qF 'security-review' "$f" || fail "critic: mentions security-review: $(grep -nF 'security-review' "$f")"
+done
+says "critic: deferred forms" "$critic" 'one of the only two forms you may use: `check: <name>`' '`pr-body: <text>`'
+
+review_heading='## Review rules'
+review_section="$review_heading"$'\n\n- Name every meaningful literal.\n- Test through the real entry point.'
+# The frontmatter carries the heading too, as a YAML comment: it is not the body's section.
+printf -- '---\nwork-issue:\n  pr_base: dev\n%s\n---\n\n# Example\n\n## Layout\n\n- A layout line.\n\n' "$review_heading" \
+  >"$work/agents-head.md"
+{ cat "$work/agents-head.md"; printf '%s\n\n## Later\n\n- A later line.\n' "$review_section"; } >"$work/agents-rules.md"
+{ cat "$work/agents-head.md"; printf '## Later\n\n- A later line.\n'; } >"$work/agents-none.md"
+# Usage: render_critic <dir> [<argument>]...; renders the critic brief into $work/<dir>, its text in $rendered.
+render_critic() {
+  local dir=$work/$1
+  shift
+  run "critic into $dir" 0 "$render" --stage critic --run "$work/repo/run.json" --config "$work/repo/config.json" \
+    --out "$dir" "${sets[@]}" "$@"
+  rendered=$(cat "$dir"/critic-round-*.md 2>/dev/null) || rendered=''
+}
+render_critic plain
+plain=$rendered
+render_critic rules --agents-md "$work/agents-rules.md"
+[[ $rendered == *$'\n'"$review_section"$'\n\n## Answer'* ]] || fail "review rules: the section is not inserted before ## Answer"
+[[ $rendered != *"layout line"* && $rendered != *"later line"* ]] || fail "review rules: more than the section"
+render_critic no-section --agents-md "$work/agents-none.md"
+[ "$rendered" = "$plain" ] || fail "review rules: something added without the section"
+render_critic no-file --agents-md "$work/none.md"
+[ "$rendered" = "$plain" ] || fail "review rules: something added without the file"
+! grep -qxF "$review_heading" <<<"$plain" || fail "review rules: a heading without --agents-md"
+
 run "missing --set value" 2 "$render" --stage implementer --run "$work/repo/run.json" --config "$work/repo/config.json" \
   --out "$work/missing" --set slug=example/project --set worktree=/tmp/example-worktree
 [[ $err == *"branch: no value"* ]] || fail "missing --set value: stderr: $err"

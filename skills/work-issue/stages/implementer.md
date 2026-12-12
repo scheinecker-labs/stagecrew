@@ -20,8 +20,11 @@ out `{{pr_base}}`, do not create another branch, and do not work in any other ch
 1. Look at how the repository already does similar things and follow it.
 2. Implement to the spec: every acceptance criterion is covered by your diff. Change the files the
    issue names; a file outside that list needs its reason in your stage comment.
-3. Honour every hard gate: `{{hard_gates}}`.
-4. Run `{{syntax_check}}` in the worktree. If it fails, fix it before you commit.
+3. Write the tests: every behaviour criterion gets a test through the real entry point (an
+   integration test), and the test names its criterion. Unit tests for dense logic only. No
+   interface or wrapper introduced only for testability.
+4. Honour every hard gate: `{{hard_gates}}`.
+5. Run `{{syntax_check}}` in the worktree. If it fails, fix it before you commit.
 
 ## Commit and push
 

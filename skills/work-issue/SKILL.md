@@ -41,7 +41,7 @@ Ask `scripts/next-step "$STAGECREW_TMP_DIR/run.json"` and act on its `action`.
 1. Render its brief:
    `scripts/render-brief --stage <stage> --run "$STAGECREW_TMP_DIR/run.json" --config <config.json> --out "$STAGECREW_TMP_DIR/briefs" --set slug=<slug> --set branch=<branch> --set worktree=<worktree>`.
    From round 2 on, the Implementer's brief also gets `--append-file` with the comment whose
-   verdict sent the run back.
+   verdict sent the run back. The Critic's brief also gets `--agents-md <worktree>/AGENTS.md`.
 2. Dispatch the stage with the `model` and `effort` that `next-step` printed. Pass both to the
    Agent tool as its `model` and `effort` parameters, and the rendered brief at `path` as the
    prompt; an effort of `default` means no `effort` parameter. Never pick a model or an effort
@@ -80,6 +80,9 @@ time does not count against the wallclock.
   reason is `revise-cap`, first `scripts/rethink <slug> <issue>`. Then
   `scripts/claim release <slug> <issue> --agent-id <agent> --reason "<reason>"`, the reason
   being `next-step`'s or the failing script's stderr line, and `scripts/worktree cleanup`. A
-  release where this run holds no claim posts nothing.
+  release where this run holds no claim posts nothing. Cleanup exit 4: the worktree contains
+  submodules or holds uncommitted or unpushed work and stays, with its branch; never force it.
 
-Report to the owner: the action, its reason, the round, and the last stage comment.
+Report to the owner: the action, its reason, the round, the last stage comment, and after a
+cleanup exit 4 the worktree's path and the reason from its stderr line, such as
+`contains submodules`.

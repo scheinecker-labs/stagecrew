@@ -11,6 +11,7 @@ failures=0
 own_email=1+loop@users.noreply.github.com
 foreign_email=2+someone@users.noreply.github.com
 export GIT_AUTHOR_NAME=Loop GIT_COMMITTER_NAME=Loop GIT_AUTHOR_EMAIL=$own_email GIT_COMMITTER_EMAIL=$own_email
+export GIT_CONFIG_GLOBAL=$work/gitconfig
 
 fail() { echo "not ok: $*"; failures=$((failures + 1)); }
 
@@ -71,6 +72,85 @@ expect "cleanup" '[.removed, .branch_deleted]' '[true,true]'
 git -C "$checkout" show-ref --verify --quiet refs/heads/operator-branch || fail "cleanup: operator-branch is gone"
 run "cleanup again" 0 in_run cleanup
 expect "cleanup again" .removed false
+
+# Usage: kept_case <name> <path>; the last cleanup must exit 4 and keep the worktree, record, branch and <path>.
+kept_case() {
+  run "cleanup with $1" 4 in_run cleanup
+  [[ $err == *"$path"* ]] || fail "cleanup with $1: stderr does not name $path: $err"
+  [ -d "$path" ] && registered "$path" || fail "cleanup with $1: the worktree is gone"
+  [ -e "$2" ] || fail "cleanup with $1: $2 is gone"
+  [ -f "$run_dir/worktree.json" ] || fail "cleanup with $1: the record is gone"
+  git -C "$checkout" show-ref --verify --quiet "refs/heads/$branch" || fail "cleanup with $1: $branch is gone"
+}
+
+# Each case hides its change from a plain git status where git allows; the fsmonitor hook reports no change.
+printf '#!/bin/sh\nexit 0\n' >"$work/fsmonitor-hook"
+chmod +x "$work/fsmonitor-hook"
+echo stagecrew.json >"$work/excludes"
+branch=feature/dirty-13
+for change in staged unstaged untracked hidden-untracked ignored-tracked assume-unchanged skip-worktree \
+  fsmonitor detached-commit; do
+  run "create for a $change change" 0 in_run create "$checkout" 13 --branch "$branch"
+  path=$run_dir/worktree-13 file=$run_dir/worktree-13/stagecrew.json
+  case $change in
+    staged) file=$path/new-file && echo work >"$file" && git -C "$path" add new-file ;;
+    unstaged) echo work >>"$file" ;;
+    untracked) file=$path/new-file && echo work >"$file" ;;
+    hidden-untracked) git -C "$checkout" config status.showUntrackedFiles no && file=$path/new-file && echo work >"$file" ;;
+    ignored-tracked) git -C "$checkout" config core.excludesFile "$work/excludes" && echo work >>"$file" ;;
+    assume-unchanged) git -C "$path" update-index --assume-unchanged stagecrew.json && echo work >>"$file" ;;
+    skip-worktree)
+      git -C "$checkout" config sparse.expectFilesOutsideOfPatterns true
+      git -C "$path" update-index --skip-worktree stagecrew.json && echo work >>"$file" ;;
+    fsmonitor)
+      git -C "$checkout" config core.fsmonitor "$work/fsmonitor-hook"
+      git -C "$checkout" config core.fsmonitorHookVersion 1
+      git -C "$path" status --porcelain >/dev/null && echo work >>"$file" ;;
+    detached-commit) git -C "$path" switch --quiet --detach && git -C "$path" commit --quiet --allow-empty -m "detached" ;;
+  esac
+  kept_case "a $change change" "$file"
+  [ -d "$path" ] || continue
+  for key in status.showUntrackedFiles core.excludesFile sparse.expectFilesOutsideOfPatterns core.fsmonitor \
+    core.fsmonitorHookVersion; do
+    git -C "$checkout" config --unset "$key" || true
+  done
+  git -C "$path" update-index --no-assume-unchanged stagecrew.json
+  git -C "$path" update-index --no-skip-worktree stagecrew.json
+  git -C "$path" switch --quiet --force "$branch"
+  git -C "$path" reset --quiet --hard
+  git -C "$path" clean --quiet --force
+  run "cleanup once the $change change is gone" 0 in_run cleanup
+  expect "cleanup once the $change change is gone" .removed true
+done
+
+run "create for a locked worktree" 0 in_run create "$checkout" 13 --branch "$branch"
+git -C "$checkout" worktree lock "$path"
+kept_case "a lock" "$path/stagecrew.json"
+[[ $err == *"git refused"* ]] || fail "cleanup with a lock: stderr does not say git refused: $err"
+git -C "$checkout" worktree unlock "$path"
+run "cleanup once unlocked" 0 in_run cleanup
+! grep -nE 'worktree remove[^#]*(--force|[[:space:]]-f)' "$worktree" || fail "scripts/worktree passes --force to worktree remove"
+
+# A clean worktree with a checked-out submodule; protocol.file.allow lets git clone a local one.
+git init --quiet "$work/sub"
+echo content >"$work/sub/sub-file"
+git -C "$work/sub" add sub-file
+git -C "$work/sub" commit --quiet -m "submodule content"
+scratch=$work/scratch-sub
+git clone --quiet --branch dev "$work/origin.git" "$scratch"
+git -C "$scratch" switch --quiet -c feature/sub-14
+git -C "$scratch" -c protocol.file.allow=always submodule --quiet add "$work/sub" sub
+git -C "$scratch" commit --quiet -m "add a submodule"
+git -C "$scratch" push --quiet origin feature/sub-14
+branch=feature/sub-14
+run "create with a submodule" 0 in_run create "$checkout" 14 --branch "$branch"
+path=$run_dir/worktree-14
+git -C "$path" -c protocol.file.allow=always submodule --quiet update --init
+[ -z "$(git -C "$path" status --porcelain)" ] || fail "create with a submodule: the worktree is not clean"
+kept_case "a submodule" "$path/sub/sub-file"
+[[ $err == *"contains submodules"* ]] || fail "cleanup with a submodule: stderr does not say contains submodules: $err"
+git -C "$checkout" worktree remove --force --force "$path"
+rm -f "$run_dir/worktree.json"
 
 push_branch feature/foreign-9 "$foreign_email"
 run "foreign commits" 2 in_run create "$checkout" 9 --branch feature/foreign-9

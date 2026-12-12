@@ -71,4 +71,5 @@ Any other line, and any line that does not hold, is named in the comment.
 
 Exits 2, 4, 5 and 6 make no merge call. Until the merge, the closer keeps the claim and the
 worktree, so the run can run it again or go back to the Implementer. A run that stops releases
-both; a later run resumes through `scripts/claim resume-route`.
+the claim and removes a clean worktree without submodules; any other worktree stays and is named
+to the owner. A later run resumes through `scripts/claim resume-route`.
