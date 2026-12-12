@@ -335,6 +335,16 @@ tester_on uncounted 0
 expect "unknown count: null" '[.layers[].branch_count]' '[1,null]'
 comment | grep -qF '| `integration` | pass | pass | unknown | unknown |' || fail "unknown count: cell: $(comment)"
 
+# The branch's runner drops the duration that the pytest rule needs: a known base count against an
+# unknown branch count is no tests-removed.
+layered_repo uncounted-branch
+on_branch uncounted-branch
+sed -i 's/ in 0.01s / /' "$work/uncounted-branch/repo/runner"
+finish uncounted-branch
+tester_on uncounted-branch 0
+expect "unknown branch count: counts" '[.layers[] | select(.name == "integration") | [.base_count, .branch_count]]' '[[2,null]]'
+expect "unknown branch count: no finding" .findings '[]'
+
 layered_repo vacuous-layer
 on_branch vacuous-layer
 write vacuous-layer value '#!/usr/bin/env bash' 'echo 2'
