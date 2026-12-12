@@ -77,7 +77,8 @@ fresh() {
   api=$GH_STUB_DIR/api/repos/$repo
   mkdir -p "$api/pulls" "$api/issues/$pr" "$api/commits/$head" "$api/collaborators/owner" "$api/contents/.github" "$tmp"
   jq -n --argjson n "$pr" --arg h "$head" --arg r "$ref" --arg l "$label" --arg b "Closes #$issue" \
-    '{number: $n, state: "open", title: "feat: example", body: $b, labels: [{name: $l}], head: {sha: $h, ref: $r}}' \
+    --arg repo "$repo" '{number: $n, state: "open", title: "feat: example", body: $b, labels: [{name: $l}],
+      head: {sha: $h, ref: $r, repo: {full_name: $repo}}}' \
     >"$api/pulls/$pr.json"
   jq -n '{check_suites: [{created_at: "2026-12-01T10:00:00Z"}]}' >"$api/commits/$head/check-suites.json"
   jq -n --arg l "$label" '[{event: "labeled", label: {name: $l}, actor: {login: "owner"}, created_at: "2026-12-01T11:00:00Z"}]' \
@@ -111,6 +112,7 @@ calls | grep -qxF "pr merge $pr --repo $repo --squash --match-head-commit $head 
   || fail "merged: no squash-merge with the commit identity in: $(calls)"
 called "merged: issue closed" "^issue close $issue --repo $repo\$"
 called "merged: remote branch deleted" "^api -X DELETE repos/$repo/git/refs/heads/$ref\$"
+expect "merged: branch note" '.notes | index("branch: deleted") != null' true
 grep -qF "## [claim:released] $agent" "$GH_STUB_DIR/issue.json" || fail "merged: the claim was not released"
 [ ! -e "$tmp/worktree.json" ] || fail "merged: worktree cleanup did not run"
 commented merged merged
@@ -195,6 +197,43 @@ expect "gate refused" '[.verdict, .exit]' '["failed",4]'
 says "gate refused: reason" "label $label is missing"
 not_called "gate refused: no merge" "$merge_call"
 commented gate-refused failed
+
+fresh gate-unavailable
+jq -n '{}' >"$GH_STUB_DIR/api/repos/$repo/collaborators/owner/permission.json"
+close gate-unavailable 3
+expect "gate unavailable" '[.verdict, .exit]' '["failed",3]'
+says "gate unavailable: cause" "merge gate: merge-gate: unavailable"
+called "gate unavailable: the gate ran" "issues/$pr/timeline"
+not_called "gate unavailable: no merge" "$merge_call"
+commented gate-unavailable failed
+
+fresh listing-error
+rm -f "$GH_STUB_DIR/api/repos/$repo/contents/.github/workflows.json"
+: >"$GH_STUB_DIR/api/repos/$repo/contents/.github/workflows.500"
+close listing-error 3
+says "listing error" "cannot list .github/workflows on $head"
+not_called "listing error: no check runs read" "check-runs"
+not_called "listing error: no merge" "$merge_call"
+
+for status in 404 422 500; do
+  fresh "branch-$status"
+  mkdir -p "$(dirname "$GH_STUB_DIR/api/repos/$repo/git/refs/heads/$ref")"
+  : >"$GH_STUB_DIR/api/repos/$repo/git/refs/heads/$ref.$status"
+  if [ "$status" = 500 ]; then
+    close "branch-$status" 3
+    says "branch $status" "merged, but failed after the merge: branch"
+  else
+    close "branch-$status" 0
+    expect "branch $status: already deleted" '.notes | index("branch: already deleted") != null' true
+  fi
+done
+
+fresh fork
+jq '.head.repo.full_name = "someone/project"' "$GH_STUB_DIR/api/repos/$repo/pulls/$pr.json" >"$work/pr.json"
+mv -f "$work/pr.json" "$GH_STUB_DIR/api/repos/$repo/pulls/$pr.json"
+close fork 0
+not_called "fork: no branch deleted" "-X DELETE"
+grep -qF "branch: not deleted, the head is in 'someone/project'" <<<"$(comment)" || fail "fork: skip not said: $(comment)"
 
 fresh merge-fails
 : >"$GH_STUB_DIR/merge-fails"

@@ -66,7 +66,7 @@ posting=true
 
 facts=$(gh api "repos/$slug/pulls/$pr" 2>/dev/null | jq -ce '
   select((.head.sha | type) == "string" and (.head.ref | type) == "string")
-  | {state, head: .head.sha, ref: .head.ref, title: (.title // ""), body: (.body // "")}' 2>/dev/null) \
+  | {state, head: .head.sha, ref: .head.ref, head_repo: (.head.repo.full_name // ""), title: (.title // ""), body: (.body // "")}' 2>/dev/null) \
   || unavailable "cannot read PR $pr"
 head=$(jq -r .head <<<"$facts")
 [[ $head =~ ^[0-9a-f]{40}$ ]] || unavailable "not a head SHA: '$head'"
@@ -148,7 +148,18 @@ step() {
   if "$@" >&2; then notes+=("$note: done"); else notes+=("$note: failed"); broken+=("$note"); fi
 }
 step "issue closed" gh issue close "$issue" --repo "$slug"
-step "remote branch deleted" gh api -X DELETE "repos/$slug/git/refs/heads/$(jq -r .ref <<<"$facts")"
+head_repo=$(jq -r .head_repo <<<"$facts")
+# A fork's head branch is not in $slug; a branch the repository already deleted on merge is no failure.
+if [ "$head_repo" != "$slug" ]; then
+  notes+=("branch: not deleted, the head is in '$head_repo'")
+elif deleted=$(gh api -X DELETE "repos/$slug/git/refs/heads/$(jq -r .ref <<<"$facts")" 2>&1); then
+  notes+=("branch: deleted")
+elif [[ $deleted == *"HTTP 404"* || $deleted == *"HTTP 422"* ]]; then
+  notes+=("branch: already deleted")
+else
+  notes+=("branch: failed")
+  broken+=(branch)
+fi
 if [ -n "$deploy" ]; then step "deploy_command" bash -c "$deploy"; else notes+=("deploy_command: none"); fi
 release_claim() {
   local id

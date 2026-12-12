@@ -5,17 +5,28 @@ APPROVE; the parent runs it and records its verdict. No model is dispatched for 
 
 ## Call
 
-1. Write the PR body and open the PR from the run's branch into `pr_base`:
+1. Write the PR body and look for an open PR from the run's branch:
 
    ```bash
    scripts/pr-form <repo-path> <issue> --run <tmp_dir>/run.json >"<tmp_dir>/pr-body.md"
-   gh pr create --repo <slug> --base <pr_base> --head <branch> --title "<title>" --body-file "<tmp_dir>/pr-body.md"
+   gh pr list --repo <slug> --head <branch> --state open --json number --jq '.[0].number'
    ```
 
    The body carries the implementer summaries, `Closes #<issue>` and the Tester's evidence. A
    `Co-authored-by` line appears only for an entry of `co_authors` in `stagecrew.json`.
 
-2. Run the closer with the new PR's number:
+   No open PR: open one into `pr_base`. An open PR (a resumed closer, or a round after
+   `ci-failed`): create none; refresh its body, which the `pr-body:` criteria are read from, with
+   the REST call (`gh pr edit` needs a token scope the loop may lack) and use its number.
+
+   ```bash
+   # no open PR
+   gh pr create --repo <slug> --base <pr_base> --head <branch> --title "<title>" --body-file "<tmp_dir>/pr-body.md"
+   # an open PR <pr>
+   gh api -X PATCH repos/<slug>/pulls/<pr> -F body=@"<tmp_dir>/pr-body.md"
+   ```
+
+2. Run the closer with that PR's number:
 
    ```bash
    scripts/closer <slug> <issue> <pr> --run <tmp_dir>/run.json --config <config.json>
@@ -24,7 +35,8 @@ APPROVE; the parent runs it and records its verdict. No model is dispatched for 
    `<config.json>` is the `scripts/config-check` output the run started from. The closer never
    searches for a PR. In this order it waits for CI on the head, checks the deferred criteria,
    runs `scripts/merge-gate`, squash-merges with `commit_identity.email` as the author, closes the
-   issue, deletes the remote branch, runs `deploy_command` when it is set, releases the claim and
+   issue, deletes the remote branch (skipped for a head in a fork; a branch already deleted is no
+   failure), runs `deploy_command` when it is set, releases the claim and
    runs `scripts/worktree cleanup`. It posts `## [stage:closer] <verdict>`, which names the exit and
    its cause and ends with the audit line, and prints `{verdict, exit, cause, pr, head, notes}`.
 
