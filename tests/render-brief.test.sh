@@ -95,11 +95,15 @@ says "critic: lens in order" "$critic" '1. correct;' '2. tested at the layer the
   '5. no abstraction with a single implementation;' '6. nothing the criteria do not require.'
 says "critic: old names" "$critic" 'For a renamed or removed name, search for the old name outside the diff.'
 says "critic: concrete case" "$critic" 'Every finding names a concrete case as `file:line`'
-says "critic: built-in reviews" "$critic" 'Run them from inside the worktree: `cd /tmp/example-worktree` first' \
+says "critic: built-in review" "$critic" \
   "\`/code-review high\` on \`feature/parser-5\` against \`$(jq -r .pr_base "$root/stagecrew.json")\`" \
-  'never `max` or `ultra`' '`/security-review` when the diff touches a file other than `*.md` or `docs/**`' \
+  'never `max` or `ultra`' \
   'A finding you confirm becomes a REVISE item with its `file:line`' 'one you reject is listed with the reason' \
-  'When you cannot run one or both, review without it' 'write `built-in reviews: unavailable — <reason>`'
+  'When you cannot run it, review without it' 'write `built-in reviews: unavailable — <reason>`'
+# A slash command reviews the session directory, never the worktree, so the brief names none it cannot run.
+for f in "$critic" "$root/skills/work-issue/stages/critic.md"; do
+  ! grep -qF 'security-review' "$f" || fail "critic: mentions security-review: $(grep -nF 'security-review' "$f")"
+done
 says "critic: deferred forms" "$critic" 'one of the only two forms you may use: `check: <name>`' '`pr-body: <text>`'
 
 review_heading='## Review rules'
