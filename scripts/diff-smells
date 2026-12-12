@@ -13,6 +13,8 @@ history_marker='\bround [0-9]+|\bpreviously\b|\bno longer\b|#[0-9]+|\badr[- ]?[0
 min_repeats=3
 ignored_numbers='0 1'
 syntax_by_extension='sh:sh bash:sh py:py js:c mjs:c cjs:c jsx:c ts:c tsx:c mts:c cts:c go:c'
+# A shell string that is one parameter expansion, such as "$x" or "${x}", names a value already.
+shell_expansion='^[$]([A-Za-z_][A-Za-z0-9_]*|[{][^}]*[}]|[0-9@*#?$!-])$'
 
 unavailable() { echo "diff-smells: unavailable: $1" >&2; exit 3; }
 [ "$#" -eq 3 ] || unavailable "$usage"
@@ -30,7 +32,7 @@ patch=$(git "${diff_args[@]}" -U0) || unavailable "git diff $base...$head failed
 
 # One record per added line of a supported file, "A file line comment-only non-blank comment-text",
 # and one per literal in its code, "L file line s|n literal"; fields are tab-separated.
-records=$(awk -v table="$syntax_by_extension" '
+records=$(awk -v table="$syntax_by_extension" -v expansion="$shell_expansion" '
   BEGIN {
     n = split(table, pairs, " ")
     for (i = 1; i <= n; i++) { split(pairs[i], kv, ":"); syntax_of[kv[1]] = kv[2] }
@@ -59,7 +61,8 @@ records=$(awk -v table="$syntax_by_extension" '
       }
       if (q != "") {
         if (c == "\\" && !(syntax == "sh" && q == "\047")) { buf = buf substr(t, i, 2); i += 2; continue }
-        if (c == q) { literal("s", buf); q = "" } else buf = buf c
+        if (c != q) buf = buf c
+        else { if (!(syntax == "sh" && q == "\"" && buf ~ expansion)) literal("s", buf); q = "" }
         i++; continue
       }
       if (c == "\\") { code = 1; i += 2; continue }

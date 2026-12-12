@@ -70,7 +70,7 @@ expect context '.findings' '[]'
 expect context '.ratio.files' '{"ctx.sh":0}'
 
 fixture literals
-put lit.sh 'a="three"' 'b="three"' 'n=7' 'z=0' 'z=0' 'z=0' 'o=1' 'o=1' 'o=1'
+put lit.sh 'a="three"' 'b="three"' 'n=7' 'z=0' 'z=0' 'z=0' 'o=1' 'o=1' 'o=1' 'echo "$v" "${v}" "$1"' 'echo "$v" "${v}" "$1"' 'echo "$v" "${v}" "$1"'
 put lit.py 'c = "three"' 'd = "twice"' 'e = "twice"' 'n = 7' 'm = 7'
 smells literals
 expect literals "[.findings[] | select(.kind == $repeated) | [.file, .line, .detail]]" \
