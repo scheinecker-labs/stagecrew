@@ -73,13 +73,14 @@ run "cleanup again" 0 in_run cleanup
 expect "cleanup again" .removed false
 
 dirty_branch=feature/dirty-13
-for change in staged unstaged untracked; do
+for change in staged unstaged untracked hidden-untracked; do
   run "create for a $change change" 0 in_run create "$checkout" 13 --branch "$dirty_branch"
   path=$run_dir/worktree-13
   case $change in
     staged) echo work >"$path/new-file" && git -C "$path" add new-file ;;
     unstaged) echo work >>"$path/stagecrew.json" ;;
     untracked) echo work >"$path/new-file" ;;
+    hidden-untracked) git -C "$checkout" config status.showUntrackedFiles no && echo work >"$path/new-file" ;;
   esac
   run "cleanup with a $change change" 4 in_run cleanup
   [[ $err == *"$path"* ]] || fail "cleanup with a $change change: stderr does not name $path: $err"
@@ -93,6 +94,31 @@ for change in staged unstaged untracked; do
   run "cleanup once the $change change is gone" 0 in_run cleanup
   expect "cleanup once the $change change is gone" .removed true
 done
+git -C "$checkout" config --unset status.showUntrackedFiles
+
+# A worktree with a checked-out submodule; protocol.file.allow lets git clone the local submodule.
+git init --quiet "$work/sub"
+echo content >"$work/sub/sub-file"
+git -C "$work/sub" add sub-file
+git -C "$work/sub" commit --quiet -m "submodule content"
+scratch=$work/scratch-sub
+git clone --quiet --branch dev "$work/origin.git" "$scratch"
+git -C "$scratch" switch --quiet -c feature/sub-14
+git -C "$scratch" -c protocol.file.allow=always submodule --quiet add "$work/sub" sub
+git -C "$scratch" commit --quiet -m "add a submodule"
+git -C "$scratch" push --quiet origin feature/sub-14
+run "create with a submodule" 0 in_run create "$checkout" 14 --branch feature/sub-14
+path=$run_dir/worktree-14
+git -C "$path" -c protocol.file.allow=always submodule --quiet update --init
+git -C "$checkout" config submodule.sub.ignore all
+echo work >>"$path/sub/sub-file"
+run "cleanup with a change in an ignored submodule" 4 in_run cleanup
+[ -f "$path/sub/sub-file" ] || fail "cleanup with a change in an ignored submodule: the worktree is gone"
+git -C "$checkout" config --unset submodule.sub.ignore
+[ -d "$path/sub" ] && git -C "$path/sub" checkout --quiet -- sub-file
+run "cleanup of a clean worktree with a submodule" 0 in_run cleanup
+expect "cleanup of a clean worktree with a submodule" .removed true
+[ ! -e "$path" ] && ! registered "$path" || fail "cleanup of a clean worktree with a submodule: $path is still there"
 
 push_branch feature/foreign-9 "$foreign_email"
 run "foreign commits" 2 in_run create "$checkout" 9 --branch feature/foreign-9

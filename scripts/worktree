@@ -32,11 +32,14 @@ if [ "${1:-}" = cleanup ] && [ "$#" -eq 1 ]; then
     || unavailable "unreadable record $record"
   removed=false deleted=false
   if git -C "$repo_path" worktree list --porcelain 2>/dev/null | grep -qxF "worktree $dir"; then
+    # The flags override config that hides untracked files or submodule changes. --force is reached only
+    # when clean: git refuses to remove a worktree with checked-out submodules without it.
     if [ -d "$dir" ]; then
-      changes=$(git -C "$dir" status --porcelain 2>/dev/null) || unavailable "git status $dir failed"
+      changes=$(git -C "$dir" status --porcelain --untracked-files=all --ignore-submodules=none 2>/dev/null) \
+        || unavailable "git status $dir failed"
       [ -z "$changes" ] || kept "$dir has staged, unstaged or untracked changes"
     fi
-    git -C "$repo_path" worktree remove "$dir" >/dev/null 2>&1 || unavailable "git worktree remove $dir failed"
+    git -C "$repo_path" worktree remove --force "$dir" >/dev/null 2>&1 || unavailable "git worktree remove $dir failed"
     removed=true
   fi
   if [ "$created" = true ] && git -C "$repo_path" branch -d "$branch" >/dev/null 2>&1; then deleted=true; fi

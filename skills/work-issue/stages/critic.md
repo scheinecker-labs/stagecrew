@@ -26,11 +26,13 @@ change no code and push nothing; your stage comment is your only output.
    with a single implementation; 6. nothing the criteria do not require.
    For a renamed or removed name, search for the old name outside the diff.
 4. **The review rules** below, if there are any.
-5. **Built-in reviews**, commands of Claude Code itself, on the branch: `/code-review` at level
-   `high`, never `max` or `ultra`; `/security-review` only when the diff touches a file other
-   than `*.md` or `docs/**`. A finding you confirm becomes a REVISE item with its `file:line`;
-   a finding you reject is listed with the reason. When you cannot run them, review without
-   them and write `built-in reviews: unavailable — <reason>`.
+5. **Built-in reviews**, commands of Claude Code itself: `/code-review high` on `{{branch}}`
+   against `{{pr_base}}` in `{{worktree}}`, never `max` or `ultra`. `/security-review` when the diff
+   touches a file other than `*.md` or `docs/**`; it reviews the session directory's repository,
+   so run it only when your session directory is `{{worktree}}`, otherwise write
+   `built-in reviews: /security-review unavailable — <reason>`. A finding you confirm becomes a
+   REVISE item with its `file:line`; one you reject is listed with the reason. When you can run
+   neither, review without them and write `built-in reviews: unavailable — <reason>`.
 
 {{review_rules}}
 
