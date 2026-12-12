@@ -39,7 +39,7 @@ claim, a stop releases nothing.
 
 | Exit | Reaction |
 |---|---|
-| 0 | Route `merge`: continue with its `pr` at step 4. Route `stop`: stop and name the `reason` and `prs`. |
+| 0 | Route `merge`: continue with its `pr` at step 4, on that PR's head ref. Route `stop`: stop and name the `reason` and `prs`. |
 | 2 | Stop. No open PR closes the issue, so the refusal of `claim acquire` stands. |
 | 3 | Stop. |
 

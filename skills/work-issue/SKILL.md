@@ -20,9 +20,11 @@ the loop, an exit this file does not name ends the run.
    `scripts/claim acquire <slug> <issue> --agent-id <agent>`. When it refuses because an open PR
    already closes the issue, `scripts/claim resume-route <slug> <issue>` instead: route `stop`
    ends the run; route `merge` goes on at step 4 and resumes at the Closer with its `pr`.
-4. The branch is `branch_pattern` from `<config.json>`, `<short>` two or three words of the
-   issue title. `scripts/worktree create <repo-path> <issue> --branch <branch>`; its
-   `worktree_path` is `<worktree>`.
+4. The branch: on the `merge` route, the head ref of its `pr`,
+   `gh api repos/<slug>/pulls/<pr> --jq .head.ref`, never a name built anew; otherwise
+   `branch_pattern` from `<config.json>`, `<short>` two or three words of the issue title.
+   `scripts/worktree create <repo-path> <issue> --branch <branch>`; its `worktree_path` is
+   `<worktree>`.
 5. `scripts/run-state init <issue> --config <config.json>`. On the `merge` route, replay the
    issue's latest Validator `GO`, Implementer `PASS`, Tester `PASS` and Critic `APPROVE`
    comments with `run-state record`, as step 4 of the loop records them; `next-step` then names

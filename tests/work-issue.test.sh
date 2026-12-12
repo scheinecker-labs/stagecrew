@@ -20,6 +20,8 @@ issue=11
 pr=12
 head=$(printf '%040d' "$pr")
 branch=feature/entry-$issue
+pr_branch=feature/resumed-$issue
+prepare=:
 max_total_bytes=30720
 max_preflight_bytes=15360
 max_steps=40
@@ -116,7 +118,7 @@ dispatch() {
   local appended=()
   if [ "$stage" = implementer ] && [ -f "$tmp/sent-back.md" ]; then appended=(--append-file "$tmp/sent-back.md"); fi
   run "$name: render-brief $stage" 0 "$scripts/render-brief" --stage "$stage" --run "$state" --config "$config" \
-    --out "$tmp/briefs" --set slug="$repo" --set branch="$branch" --set worktree="$worktree" \
+    --out "$tmp/briefs" --set slug="$repo" --set branch="$run_branch" --set worktree="$worktree" \
     "${appended[@]+"${appended[@]}"}" || return 1
   [ "$(jq -r '"\(.model) \(.effort)"' <<<"$out")" = "$model $effort" ] || fail "$name: render-brief $stage: $out"
   [ -s "$(jq -r .path <<<"$out")" ] || fail "$name: no brief for $stage at $out"
@@ -153,10 +155,10 @@ script_stage() {
     closer)
       run "$name: pr-form" 0 "$scripts/pr-form" "$checkout" "$issue" --run "$state" || return 1
       printf '%s\n' "$out" >"$tmp/pr-body.md"
-      number=$(gh pr list --repo "$repo" --head "$branch" --state open --json number | jq -r '.[0].number // empty')
+      number=$(gh pr list --repo "$repo" --head "$run_branch" --state open --json number | jq -r '.[0].number // empty')
       if [ -z "$number" ]; then
-        gh pr create --repo "$repo" --base dev --head "$branch" --title "feat: entry" --body-file "$tmp/pr-body.md"
-        number=$(gh pr list --repo "$repo" --head "$branch" --state open --json number | jq -r '.[0].number // empty')
+        gh pr create --repo "$repo" --base dev --head "$run_branch" --title "feat: entry" --body-file "$tmp/pr-body.md"
+        number=$(gh pr list --repo "$repo" --head "$run_branch" --state open --json number | jq -r '.[0].number // empty')
       else
         gh api -X PATCH "repos/$repo/pulls/$number" -F body=@"$tmp/pr-body.md"
       fi
@@ -166,6 +168,45 @@ script_stage() {
   esac
 }
 
+# Usage: replay; records the issue's latest comment of each stage up to the Critic's APPROVE.
+replay() {
+  local pair stage verdict comment
+  for pair in validator:GO implementer:PASS tester:PASS critic:APPROVE; do
+    stage=${pair%%:*} verdict=${pair#*:} comment=$tmp/replay-${pair%%:*}.md
+    jq -r --arg h "## [stage:$stage] $verdict" '[.comments[].body | select(split("\n")[0] == $h)] | last // empty' \
+      "$GH_STUB_DIR/issue.json" >"$comment"
+    [ -s "$comment" ] || { fail "$name: no $pair comment to replay"; return 1; }
+    if [ "$stage" = critic ]; then
+      run "$name: critic-verdict" 0 "$scripts/critic-verdict" "$comment" || return 1
+      : >"$tmp/deferred"
+      run "$name: replay critic" 0 "$scripts/run-state" record critic "$(jq -r .verdict <<<"$out")" --deferred-file "$tmp/deferred" || return 1
+    else
+      run "$name: replay $stage" 0 "$scripts/run-state" record "$stage" "$verdict" --detail-file "$comment" || return 1
+    fi
+  done
+}
+
+# Usage: open_pr; what an earlier run left: PR $pr open from $pr_branch, which the remote carries,
+# the stage comments up to the Critic's APPROVE, and that run's claim released.
+open_pr() {
+  local pair prior=$work/$name/prior-run.json
+  git -C "$work/seed" switch --quiet -c "$pr_branch"
+  echo change >"$work/seed/change.txt"
+  git -C "$work/seed" add change.txt
+  git -C "$work/seed" commit --quiet -m "feat: entry"
+  git -C "$work/seed" push --quiet origin "$pr_branch"
+  git -C "$work/seed" switch --quiet dev
+  jq --arg r "$pr_branch" '.head.ref = $r' "$GH_STUB_DIR/api/repos/$repo/pulls/$pr.json" >"$prior"
+  mv -f "$prior" "$GH_STUB_DIR/api/repos/$repo/pulls/$pr.json"
+  jq -n --argjson n "$pr" --arg b "Closes #$issue" '[{number: $n, body: $b}]' >"$GH_STUB_DIR/prs.json"
+  echo '{"round": 1}' >"$prior"
+  gh issue comment "$issue" --repo "$repo" --body "## [claim] earlier-run"
+  for pair in validator:GO implementer:PASS tester:PASS critic:APPROVE; do
+    gh issue comment "$issue" --repo "$repo" --body "$(state=$prior stage_comment "${pair%%:*}" "${pair#*:}" opus high)"
+  done
+  gh issue comment "$issue" --repo "$repo" --body "$released_marker earlier-run"
+}
+
 # Usage: drive <name> <stage:verdict>...; the sequence of SKILL.md on a new fixture, answering each
 # dispatched stage with the next stubbed verdict. Leaves the actions taken in $actions.
 drive() {
@@ -173,6 +214,7 @@ drive() {
   shift
   queue=("$@") actions=() briefs=()
   fixture "$name"
+  "$prepare"
   run "$name: preflight-probe" 0 "$scripts/preflight-probe" || return 1
   export STAGECREW_TMP_DIR
   STAGECREW_TMP_DIR=$(jq -r .tmp_dir <<<"$out")
@@ -182,10 +224,22 @@ drive() {
   printf '%s\n' "$out" >"$config"
   run "$name: claim-id" 0 "$scripts/claim-id" || return 1
   agent=$out
-  run "$name: claim acquire" 0 "$scripts/claim" acquire "$repo" "$issue" --agent-id "$agent" || return 1
-  run "$name: worktree create" 0 "$scripts/worktree" create "$checkout" "$issue" --branch "$branch" || return 1
-  worktree=$(jq -r .worktree_path <<<"$out")
+  # An open PR that closes the issue makes claim acquire refuse; the run then resumes.
+  local refusal resume_pr=''
+  refusal=$(jq 'if length > 0 then 2 else 0 end' "$GH_STUB_DIR/prs.json")
+  run "$name: claim acquire" "$refusal" "$scripts/claim" acquire "$repo" "$issue" --agent-id "$agent" || return 1
+  run_branch=$branch
+  if [ "$refusal" -ne 0 ]; then
+    run "$name: claim resume-route" 0 "$scripts/claim" resume-route "$repo" "$issue" || return 1
+    [ "$(jq -r .route <<<"$out")" = merge ] || { fail "$name: route $out, want merge"; return 1; }
+    resume_pr=$(jq -r .pr <<<"$out")
+    actions+=("resume #$resume_pr")
+    run_branch=$(gh api "repos/$repo/pulls/$resume_pr" | jq -r .head.ref)
+  fi
+  run "$name: worktree create" 0 "$scripts/worktree" create "$checkout" "$issue" --branch "$run_branch" || return 1
+  worktree=$(jq -r .worktree_path <<<"$out") reused=$(jq -r '"\(.reused) \(.branch)"' <<<"$out")
   run "$name: run-state init" 0 "$scripts/run-state" init "$issue" --config "$config" || return 1
+  [ -z "$resume_pr" ] || replay || return 1
   local steps=0 action
   while :; do
     steps=$((steps + 1))
@@ -220,8 +274,8 @@ releases() { jq -r --arg m "$released_marker" '[.comments[].body | select(starts
 release_count() { jq --arg m "$released_marker" '[.comments[].body | select(startswith($m))] | length' "$GH_STUB_DIR/issue.json"; }
 calls() { cat "$GH_STUB_DIR/calls" 2>/dev/null || true; }
 
-# Usage: no_claim_left; the run's claim is released and its worktree removed.
-no_claim_left() {
+# Usage: claimed_and_removed; the run posted its claim comment, and its worktree is removed.
+claimed_and_removed() {
   ! jq -e --arg c "## [claim] $agent" '[.comments[].body] | index($c) == null' "$GH_STUB_DIR/issue.json" >/dev/null \
     || fail "$name: the run never claimed the issue"
   [ ! -e "$tmp/worktree.json" ] && [ ! -e "$worktree" ] || fail "$name: the worktree $worktree is still there"
@@ -233,7 +287,7 @@ expect_actions "dispatch validator" "dispatch implementer" "script tester" "disp
   "done closer: closer merged"
 [ "$(release_count)" -eq 1 ] || fail "happy: $(release_count) claim releases, want the Closer's one: $(releases)"
 [[ $(releases) == *"merged with PR #$pr"* ]] || fail "happy: the release is not the Closer's: $(releases)"
-no_claim_left
+claimed_and_removed
 calls | grep -q '^pr create' || fail "happy: no PR was opened: $(calls)"
 jq -e '.verdict == "PASS"' "$tmp/tester.json" >/dev/null || fail "happy: tester: $(cat "$tmp/tester.json" "$tmp/tester.err")"
 [ "${#queue[@]}" -eq 0 ] || fail "happy: stubbed verdicts left over: ${queue[*]}"
@@ -242,7 +296,7 @@ drive validator-stop validator:STOP || fail "validator-stop: the drive ended ear
 expect_actions "dispatch validator" "stop validator: validator STOP" release cleanup
 [ "$(release_count)" -eq 1 ] || fail "validator-stop: $(release_count) claim releases, want 1: $(releases)"
 [[ $(releases) == *"validator STOP"* ]] || fail "validator-stop: the release does not name the reason: $(releases)"
-no_claim_left
+claimed_and_removed
 ! calls | grep -q '^pr create' || fail "validator-stop: a PR was opened"
 
 revise_cap=$(jq .standards.revise_cap "$config")
@@ -257,9 +311,20 @@ expect_actions "${cap_actions[@]}" "stop implementer: revise-cap" rethink releas
 jq -e --arg l "$rethink_label" 'any(.labels[]; .name == $l)' "$GH_STUB_DIR/issue.json" >/dev/null \
   || fail "revise-cap: the issue lacks the label $rethink_label"
 [ "$(release_count)" -eq 1 ] || fail "revise-cap: $(release_count) claim releases, want 1: $(releases)"
-no_claim_left
+claimed_and_removed
 grep -qF -- "- $critic_item" "${briefs[3]}" || fail "revise-cap: the second implementer brief lacks the Critic's item"
 [ "$dispatches" -gt 0 ] || fail "no dispatch was checked for model and effort"
+
+prepare=open_pr
+drive merge || fail "merge: the drive ended early"
+prepare=:
+expect_actions "resume #$pr" "script closer" "done closer: closer merged"
+[ "$reused" = "true $pr_branch" ] || fail "merge: the worktree's reused and branch are '$reused', want 'true $pr_branch'"
+! calls | grep -q '^pr create' || fail "merge: a second PR was opened"
+calls | grep -qF "api -X PATCH repos/$repo/pulls/$pr" || fail "merge: the open PR's body was not refreshed"
+[ "$(release_count)" -eq 1 ] || fail "merge: $(release_count) claim releases, want the earlier run's one: $(releases)"
+! grep -qF "## [claim] $agent" "$GH_STUB_DIR/issue.json" || fail "merge: the run claimed an issue with an open PR"
+[ ! -e "$worktree" ] || fail "merge: the worktree $worktree is still there"
 
 total=$(cat "$skill" "$preflight" | wc -c)
 [ "$total" -le "$max_total_bytes" ] || fail "SKILL.md and preflight.md: $total bytes, over $max_total_bytes"
@@ -279,10 +344,10 @@ done
 # The steps the drive above takes, in the order SKILL.md names them.
 last=0
 for step_text in scripts/preflight-probe scripts/config-check scripts/claim-id 'scripts/claim acquire' \
-  'scripts/claim resume-route' 'scripts/worktree create' 'scripts/run-state init' scripts/next-step \
+  'scripts/claim resume-route' '--jq .head.ref' 'scripts/worktree create' 'scripts/run-state init' scripts/next-step \
   scripts/render-brief 'scripts/run-state record' scripts/critic-verdict scripts/tester scripts/closer \
   scripts/rethink 'scripts/claim release' 'scripts/worktree cleanup'; do
-  line=$(grep -nF -m1 -- "$step_text" "$skill" | cut -d: -f1)
+  line=$(grep -nF -m1 -- "$step_text" "$skill" | cut -d: -f1 || true)
   [ -n "$line" ] && [ "$line" -ge "$last" ] || { fail "SKILL.md: $step_text missing or out of order"; continue; }
   last=$line
 done
