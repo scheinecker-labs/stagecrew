@@ -1,0 +1,61 @@
+# Closer
+
+The last stage is a script. `scripts/next-step` names it with action `script` after the Critic's
+APPROVE; the parent runs it and records its verdict. No model is dispatched for it.
+
+## Call
+
+1. Write the PR body and open the PR from the run's branch into `pr_base`:
+
+   ```bash
+   scripts/pr-form <repo-path> <issue> --run <tmp_dir>/run.json >"<tmp_dir>/pr-body.md"
+   gh pr create --repo <slug> --base <pr_base> --head <branch> --title "<title>" --body-file "<tmp_dir>/pr-body.md"
+   ```
+
+   The body carries the implementer summaries, `Closes #<issue>` and the Tester's evidence. A
+   `Co-authored-by` line appears only for an entry of `co_authors` in `stagecrew.json`.
+
+2. Run the closer with the new PR's number:
+
+   ```bash
+   scripts/closer <slug> <issue> <pr> --run <tmp_dir>/run.json --config <config.json>
+   ```
+
+   `<config.json>` is the `scripts/config-check` output the run started from. The closer never
+   searches for a PR. In this order it waits for CI on the head, checks the deferred criteria,
+   runs `scripts/merge-gate`, squash-merges with `commit_identity.email` as the author, closes the
+   issue, deletes the remote branch, runs `deploy_command` when it is set, releases the claim and
+   runs `scripts/worktree cleanup`. It posts `## [stage:closer] <verdict>`, which names the exit and
+   its cause and ends with the audit line, and prints `{verdict, exit, cause, pr, head, notes}`.
+
+3. Record the verdict: `scripts/run-state record closer <verdict>`, then ask `scripts/next-step`.
+
+## CI
+
+Every check run on the head counts. A repository without a workflow in `.github/workflows/` has
+no CI, and the closer goes straight on. Otherwise it reads the check runs every `STAGECREW_POLL_S`
+seconds (30 by default) for at most `ci_poll_cap_min` minutes (30 by default). A check that
+concluded `success`, `neutral` or `skipped` passes; any other conclusion fails.
+
+## Deferred criteria
+
+The Critic's deferred lines, kept in `run.json`, each take one of two forms:
+
+- `check: <name>` holds when a check run of that name on the head concluded `success`;
+- `pr-body: <text>` holds when the PR body contains `<text>` literally.
+
+Any other line, and any line that does not hold, is named in the comment.
+
+## Exit codes
+
+| Exit | Verdict | Meaning | Reaction |
+|---|---|---|---|
+| 0 | `merged` | Merged and cleaned up | The loop is done. |
+| 2 | `failed` | A check still in progress at the cap | Resumable: the PR stays open; run the closer again later. |
+| 3 | `failed` | Unavailable: bad input, a failed read, the merge call failed, or a step after the merge failed | Read the cause; when the merge happened, finish the failed steps by hand. |
+| 4 | `failed` | The merge gate refused | The owner adds the approval label after the last push, then the closer runs again. |
+| 5 | `failed` | A deferred criterion does not hold | Fix the PR body or the check, or ask the owner; the comment names each line. |
+| 6 | `ci-failed` | A check failed | Not resumable: the verdict routes to `revise`, a new Implementer round within the revise cap. |
+
+Exits 2, 4, 5 and 6 make no merge call. Until the merge, the claim and the worktree stay, so a
+resumed or revised run finds them.

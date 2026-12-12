@@ -4,7 +4,10 @@
 # appends to issue.json, after first appending <dir>/before-comment.json when that file exists;
 # `issue edit --add-label` adds a label that <dir>/repo-labels.json (names) holds, or any label when
 # that file is absent; `label create` appends to repo-labels.json; `pr view` serves <dir>/pr-view.json;
-# `api [--paginate] <endpoint>` serves <dir>/api/<endpoint>.json.
+# `api [--paginate] <endpoint>` serves <dir>/api/<endpoint>.json, the query string dropped, then
+# replaces it with <endpoint>.next.json when that exists, and fails as HTTP 404 when <endpoint>.404
+# exists; `api -X <method>` other than GET, `pr merge` and `issue close` only log, and `pr merge`
+# fails when <dir>/merge-fails exists.
 # Every call is logged as one line in <dir>/calls.
 # Exit: 0 served; 1 unsupported command or missing fixture, named on stderr.
 set -euo pipefail
@@ -63,17 +66,26 @@ case "${1:-} ${2:-}" in
     [ -f "$dir/pr-view.json" ] || unsupported "$* (no pr-view.json)"
     cat "$dir/pr-view.json"
     ;;
+  "pr merge")
+    [ ! -f "$dir/merge-fails" ] || { echo "stub gh: merge failed" >&2; exit 1; }
+    ;;
+  "issue close") ;;
   api\ *)
     shift
-    endpoint=''
+    endpoint='' method=GET
     while [ "$#" -gt 0 ]; do
       case $1 in
         --paginate) shift ;;
+        -X | --method) method=$2; shift 2 ;;
         *) endpoint=${1#/}; shift ;;
       esac
     done
-    [ -f "$dir/api/$endpoint.json" ] || unsupported "api $endpoint (no fixture)"
-    cat "$dir/api/$endpoint.json"
+    [ "$method" = GET ] || exit 0
+    fixture=$dir/api/${endpoint%%\?*}
+    [ ! -f "$fixture.404" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    [ -f "$fixture.json" ] || unsupported "api $endpoint (no fixture)"
+    cat "$fixture.json"
+    if [ -f "$fixture.next.json" ]; then mv -f "$fixture.next.json" "$fixture.json"; fi
     ;;
   *) unsupported "$*" ;;
 esac
