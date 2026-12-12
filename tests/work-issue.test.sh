@@ -34,6 +34,8 @@ critic_item="blocker: the claim stays after a stop"
 released_marker='## [claim:released]'
 smells_unavailable='diff-smells: unavailable — '
 smells_base=''
+spec_unavailable='spec-check: unavailable — '
+gaps_heading='## [spec-check] gaps'
 own_email=1+loop@users.noreply.github.com
 export GIT_AUTHOR_NAME=Loop GIT_COMMITTER_NAME=Loop GIT_AUTHOR_EMAIL=$own_email GIT_COMMITTER_EMAIL=$own_email
 
@@ -74,8 +76,16 @@ jq --arg e "$own_email" '.pr_base = "dev" | .syntax_check = "true" | .smoke_test
 git -C "$work/seed" add stagecrew.json
 git -C "$work/seed" commit --quiet -m "initial"
 git -C "$work/seed" push --quiet origin dev
+layer=$("$scripts/config-check" "$work/seed" | jq -r '.standards.test_layers[0].name')
+plan_section=('## Test Plan' "- \`tests/entry.test.sh\`: run in layer \`$layer\`.")
+body_head=('## Idea' 'An entry.' '## Spec' '1. The entry.' '## Acceptance Criteria' '- [ ] `true` exits 0'
+  '## Files to Touch' '- `stagecrew.json`')
+body_tail=('## Out of Scope' '- Anything else.')
+clean_body=$(printf '%s\n' "${body_head[@]}" "${plan_section[@]}" "${body_tail[@]}")
+issue_body=$clean_body
 
-# Usage: fixture <name>; a new checkout and stub directory: an issue without comments, no open PR,
+# Usage: fixture <name>; a new checkout and stub directory: an issue with $issue_body as its body,
+# none when empty, and without comments, no open PR,
 # and the API answers the Closer reads for PR $pr, approved after its last push, with no CI.
 fixture() {
   export GH_STUB_DIR=$work/$1/gh
@@ -83,7 +93,7 @@ fixture() {
   local api=$GH_STUB_DIR/api/repos/$repo
   mkdir -p "$api/pulls" "$api/issues/$pr" "$api/commits/$head" "$api/collaborators/owner" "$api/contents/.github"
   git clone --quiet --branch dev "$work/origin.git" "$checkout"
-  echo '{"labels": [], "comments": []}' >"$GH_STUB_DIR/issue.json"
+  jq -n --arg b "$issue_body" '{labels: [], comments: []} + if $b == "" then {} else {body: $b} end' >"$GH_STUB_DIR/issue.json"
   echo '[]' >"$GH_STUB_DIR/prs.json"
   jq -n --argjson n "$pr" --arg h "$head" --arg r "$branch" --arg l "$approve_label" --arg b "Closes #$issue" \
     --arg repo "$repo" '{number: $n, state: "open", title: "feat: entry", body: $b, labels: [{name: $l}],
@@ -120,6 +130,29 @@ smells() {
   esac
 }
 
+# Usage: spec_check; runs scripts/spec-check on the issue before the Validator. Exit 2 posts the gaps
+# and records the Validator's STOP, setting spec_gaps; exit 3 leaves the line for the brief in
+# $tmp/spec-check.md.
+spec_check() {
+  local rc=0
+  spec_gaps=0
+  rm -f "$tmp/spec-check.md"
+  "$scripts/spec-check" "$worktree" --issue "$repo" "$issue" >"$tmp/spec-check.json" 2>"$tmp/spec-check.err" || rc=$?
+  case $rc in
+    0) ;;
+    2)
+      spec_gaps=1
+      { printf '%s\n\n' "$gaps_heading"
+        jq -r '.gaps[] | "- \(.section), line \(.line // "none"): \(.problem)"
+          + if .proposals == [] then "" else "; proposals: \(.proposals | map("`\(.)`") | join(", "))" end' \
+          "$tmp/spec-check.json"; } >"$tmp/gaps.md"
+      gh issue comment "$issue" --repo "$repo" --body "$(<"$tmp/gaps.md")"
+      run "$name: record spec-check" 0 "$scripts/run-state" record validator STOP --detail-file "$tmp/spec-check.json" ;;
+    3) printf '%s%s\n' "$spec_unavailable" "$(<"$tmp/spec-check.err")" >"$tmp/spec-check.md" ;;
+    *) fail "$name: spec-check exit $rc: $(<"$tmp/spec-check.err")"; return 1 ;;
+  esac
+}
+
 # Usage: dispatch; renders the brief of the stage in $step, answers with the next stubbed verdict,
 # posts and records it.
 dispatch() {
@@ -132,6 +165,7 @@ dispatch() {
   local appended=()
   if [ "$stage" = implementer ] && [ -f "$tmp/sent-back.md" ]; then appended=(--append-file "$tmp/sent-back.md"); fi
   if [ "$stage" = critic ]; then smells || return 1; appended=(--append-file "$tmp/smells.md"); fi
+  if [ "$stage" = validator ] && [ -f "$tmp/spec-check.md" ]; then appended=(--append-file "$tmp/spec-check.md"); fi
   run "$name: render-brief $stage" 0 "$scripts/render-brief" --stage "$stage" --run "$state" --config "$config" \
     --out "$tmp/briefs" --set slug="$repo" --set branch="$run_branch" --set worktree="$worktree" \
     "${appended[@]+"${appended[@]}"}" || return 1
@@ -262,7 +296,12 @@ drive() {
     run "$name: next-step" 0 "$scripts/next-step" "$state" || return 1
     step=$out action=$(jq -r .action <<<"$out")
     case $action in
-      dispatch) actions+=("dispatch $(jq -r .stage <<<"$step")"); dispatch || return 1 ;;
+      dispatch)
+        if [ "$(jq -r .stage <<<"$step")" = validator ]; then
+          spec_check || return 1
+          if [ "$spec_gaps" -eq 1 ]; then actions+=("spec-check gaps"); continue; fi
+        fi
+        actions+=("dispatch $(jq -r .stage <<<"$step")"); dispatch || return 1 ;;
       script) actions+=("script $(jq -r .stage <<<"$step")"); script_stage || return 1 ;;
       *) break ;;
     esac
@@ -309,6 +348,7 @@ jq -e '.verdict == "PASS"' "$tmp/tester.json" >/dev/null || fail "happy: tester:
 jq -e 'has("findings") and has("ratio") and has("skipped")' "$tmp/smells.md" >/dev/null \
   || fail "happy: diff-smells printed no report: $(cat "$tmp/smells.md" "$tmp/smells.err")"
 [[ $(<"${briefs[2]}") == *"$(<"$tmp/smells.md")" ]] || fail "happy: the critic brief lacks the diff-smells report"
+jq -e '.gaps == []' "$tmp/spec-check.json" >/dev/null || fail "happy: spec-check before the Validator: $(cat "$tmp/spec-check.json" "$tmp/spec-check.err")"
 
 smells_base=origin/missing-base
 drive smells-unavailable validator:GO implementer:PASS critic:APPROVE || fail "smells-unavailable: the drive ended early"
@@ -326,6 +366,26 @@ expect_actions "dispatch validator" "stop validator: validator STOP" release cle
 [[ $(releases) == *"validator STOP"* ]] || fail "validator-stop: the release does not name the reason: $(releases)"
 claimed_and_removed
 ! calls | grep -q '^pr create' || fail "validator-stop: a PR was opened"
+
+issue_body=$(printf '%s\n' "${body_head[@]}" '- `stagecrew.yml`' "${body_tail[@]}")
+drive spec-check-stop || fail "spec-check-stop: the drive ended early"
+issue_body=$clean_body
+expect_actions "spec-check gaps" "stop validator: validator STOP" release cleanup
+[ "${#briefs[@]}" -eq 0 ] || fail "spec-check-stop: briefs rendered: ${briefs[*]}"
+gap_line="- Files to Touch, line $((${#body_head[@]} + 1)): not tracked and not under ### New: stagecrew.yml; proposals: \`stagecrew.json\`"
+jq -e --arg h "$gaps_heading" --arg l "$gap_line" \
+  'any(.comments[].body; startswith($h) and contains("Test Plan") and any(split("\n")[]; . == $l))' "$GH_STUB_DIR/issue.json" >/dev/null \
+  || fail "spec-check-stop: no comment starting $gaps_heading that names the Test Plan and has the line: $gap_line"
+[ "$(release_count)" -eq 1 ] || fail "spec-check-stop: $(release_count) claim releases, want 1: $(releases)"
+claimed_and_removed
+
+issue_body=''
+drive spec-check-unavailable validator:STOP || fail "spec-check-unavailable: the drive ended early"
+issue_body=$clean_body
+expect_actions "dispatch validator" "stop validator: validator STOP" release cleanup
+[[ $(<"$tmp/spec-check.err") == 'spec-check: unavailable: '* ]] || fail "spec-check-unavailable: stderr $(<"$tmp/spec-check.err")"
+grep -qxF "$spec_unavailable$(<"$tmp/spec-check.err")" "${briefs[0]}" \
+  || fail "spec-check-unavailable: the validator brief lacks the line $spec_unavailable$(<"$tmp/spec-check.err")"
 
 revise_cap=$(jq .standards.revise_cap "$config")
 round_trip=(implementer:PASS critic:REVISE)
@@ -353,6 +413,7 @@ calls | grep -qF "api -X PATCH repos/$repo/pulls/$pr" || fail "merge: the open P
 [ "$(release_count)" -eq 1 ] || fail "merge: $(release_count) claim releases, want the earlier run's one: $(releases)"
 ! grep -qF "## [claim] $agent" "$GH_STUB_DIR/issue.json" || fail "merge: the run claimed an issue with an open PR"
 [ ! -e "$worktree" ] || fail "merge: the worktree $worktree is still there"
+[ ! -e "$tmp/spec-check.json" ] || fail "merge: spec-check ran on the merge route"
 
 total=$(cat "$skill" "$preflight" | wc -c)
 [ "$total" -le "$max_total_bytes" ] || fail "SKILL.md and preflight.md: $total bytes, over $max_total_bytes"
@@ -365,7 +426,8 @@ for sentence in \
   'Its last line is the audit line, which names that model and that effort' \
   'Only a safety or permission refusal stops a stage: a hook or gate that denies or asks, the merge gate, a permission denial.' \
   'A harness usage hint is not a refusal: follow it, and the stage continues.' \
-  'run `scripts/run-state wait-start` before the wait and `scripts/run-state wait-end` after it. That time does not count against the wallclock.'; do
+  'run `scripts/run-state wait-start` before the wait and `scripts/run-state wait-end` after it. That time does not count against the wallclock.' \
+  'one list line per gap (its section, line, problem and proposals, if any)'; do
   [[ $flat == *"$sentence"* ]] || fail "SKILL.md lacks: $sentence"
 done
 
@@ -373,7 +435,7 @@ done
 last=0
 for step_text in scripts/preflight-probe scripts/config-check scripts/claim-id 'scripts/claim acquire' \
   'scripts/claim resume-route' '--jq .head.ref' 'scripts/worktree create' 'scripts/run-state init' scripts/next-step \
-  scripts/render-brief scripts/diff-smells 'scripts/run-state record' scripts/critic-verdict scripts/tester scripts/closer \
+  scripts/render-brief scripts/diff-smells scripts/spec-check 'scripts/run-state record' scripts/critic-verdict scripts/tester scripts/closer \
   scripts/rethink 'scripts/claim release' 'scripts/worktree cleanup'; do
   line=$(grep -nF -m1 -- "$step_text" "$skill" | cut -d: -f1 || true)
   [ -n "$line" ] && [ "$line" -ge "$last" ] || { fail "SKILL.md: $step_text missing or out of order"; continue; }

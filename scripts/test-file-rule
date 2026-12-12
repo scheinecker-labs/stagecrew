@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Usage: . scripts/test-file-rule; then is_test_file <path>
+# The test-file rule of scripts/tester, sourced by every script that applies it: a path under a
+#   tests/ or test/ directory, or a file named *.test.*, *_test.* or test_*.*.
+# Exit: is_test_file returns 0 for a test file, 1 otherwise.
+test_dirs=(tests test)
+test_names=('*.test.*' '*_test.*' 'test_*.*')
+
+is_test_file() {
+  local d n
+  for d in "${test_dirs[@]}"; do [[ /$1 == */"$d"/* ]] && return 0; done
+  for n in "${test_names[@]}"; do [[ ${1##*/} == $n ]] && return 0; done
+  return 1
+}

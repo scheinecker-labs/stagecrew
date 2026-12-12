@@ -44,7 +44,14 @@ Ask `scripts/next-step "$STAGECREW_TMP_DIR/run.json"` and act on its `action`.
    verdict sent the run back. The Critic's brief also gets `--agents-md <worktree>/AGENTS.md`,
    and `--append-file` with the output of `scripts/diff-smells <worktree> origin/<pr_base> HEAD`,
    run right before; on its exit 3, with the line `diff-smells: unavailable — <its stderr line>`
-   instead, and the Critic reviews without the report.
+   instead, and the Critic reviews without the report. The Validator's brief comes after
+   `scripts/spec-check <worktree> --issue <slug> <issue>`, run right before; on its exit 2, render
+   and dispatch nothing: post one comment, `## [spec-check] gaps` and one list line per gap (its
+   section, line, problem and proposals, if any), without an audit line, then
+   `scripts/run-state record validator STOP --detail-file <its output>`, and ask `next-step`,
+   which prints `stop`. On its exit 3, the brief also gets `--append-file` with the line
+   `spec-check: unavailable — <its stderr line>`. The `merge` route replays the Validator and
+   runs no spec-check.
 2. Dispatch the stage with the `model` and `effort` that `next-step` printed. Pass both to the
    Agent tool as its `model` and `effort` parameters, and the rendered brief at `path` as the
    prompt; an effort of `default` means no `effort` parameter. Never pick a model or an effort

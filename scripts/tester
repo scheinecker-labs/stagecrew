@@ -63,8 +63,7 @@ base_sha=$(git -C "$repo" rev-parse --verify --quiet "$remote/$base_name^{commit
   || git -C "$repo" rev-parse --verify --quiet "$base_name^{commit}") || unavailable "no ref $base_name"
 branch_sha=$(git -C "$repo" rev-parse HEAD)
 merge_base=$(git -C "$repo" merge-base "$base_sha" "$branch_sha" 2>/dev/null) || unavailable "no merge base of $base_name and HEAD"
-test_dirs=(tests test)
-test_names=('*.test.*' '*_test.*' 'test_*.*')
+. "$here/test-file-rule"
 fails_class=command-fails
 removed_class=tests-removed
 vacuous_class=tests-pass-without-change
@@ -113,13 +112,6 @@ count() {
     split("\n") as $lines
     | first(($rules[] | . as $r | [$lines[] | select(test($r.line))] | select(length > 0)
         | if $r.count == "sum" then last | passed_failed else length end), null)' "$1"
-}
-
-is_test_file() {
-  local d n
-  for d in "${test_dirs[@]}"; do [[ /$1 == */"$d"/* ]] && return 0; done
-  for n in "${test_names[@]}"; do [[ ${1##*/} == $n ]] && return 0; done
-  return 1
 }
 
 results='[]'

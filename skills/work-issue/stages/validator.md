@@ -11,6 +11,11 @@ and you change neither the issue nor the repository. The checkout at `{{worktree
 
 ## Judge
 
+`scripts/spec-check` already passed the structure: the six sections, checkbox criteria, tracked
+paths and an execution path for every test file of the test plan. You judge whether the spec can
+be implemented; only when a `spec-check: unavailable` line is appended below do you check the
+structure as well.
+
 1. **Acceptance criteria.** Each one names an observable: a command and its exit code or output, a
    file and what it contains. "Works", "is clean" or "is handled" without an observable is a gap.
 2. **Files to touch.** Every path named as changed exists; every new path fits the layout in
