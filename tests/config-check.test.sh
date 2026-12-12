@@ -63,6 +63,7 @@ expect "this repository: stages" .stages \
   '{"validator":{"model":"sonnet","effort":"medium"},"implementer":{"model":"opus","effort":"high"},"tester":{"model":"sonnet","effort":"medium"},"critic":{"model":"opus","effort":"high"}}'
 expect "this repository: nothing missing" '[.missing, .invalid]' '[[],[]]'
 expect "this repository: identity" .standards.commit_identity.email '"269312923+domek-at@users.noreply.github.com"'
+expect "this repository: implicit smoke layer" .standards.test_layers '[{"name":"smoke","command":"tests/run"}]'
 
 dir=$(fixture complete .)
 run "complete" 0 "$check_script" "$dir"
@@ -72,6 +73,25 @@ expect "complete: empty mandatory string is set" .standards.smoke_test '""'
 expect "complete: set optional field" .standards.deploy_command '"make deploy"'
 expect "complete: defaults" '.standards | [.linter, .docs_command, .hard_gates, .default_oos, .ac_templates, .revise_cap, .wallclock_min]' \
   '["","",[],[],[],3,240]'
+
+expect "complete: implicit smoke layer" .standards.test_layers '[{"name":"smoke","command":""}]'
+
+layers='[{"name":"unit","command":"make unit"},{"name":"integration-2","command":"make it"}]'
+dir=$(fixture layers ".test_layers = $layers")
+run "test_layers" 0 "$check_script" "$dir"
+expect "test_layers: as declared" .standards.test_layers "$layers"
+
+dir=$(fixture duplicate-layer '.test_layers = [{"name": "unit", "command": "a"}, {"name": "unit", "command": "b"}]')
+run "duplicate layer name" 2 "$check_script" "$dir"
+expect "duplicate layer name: invalid" .invalid '[{"field":"test_layers","problem":"duplicate name \"unit\""}]'
+
+dir=$(fixture bad-layers '.test_layers = [{"name": "Unit", "command": ""}, "unit"]')
+run "bad layers" 2 "$check_script" "$dir"
+expect "bad layers: one entry per violation" '.invalid | map(.field)' '["test_layers","test_layers","test_layers"]'
+
+dir=$(fixture no-layers '.test_layers = []')
+run "empty test_layers" 2 "$check_script" "$dir"
+expect "empty test_layers: invalid" '.invalid | map(.field)' '["test_layers"]'
 
 dir=$(fixture two-missing 'del(.pr_base, .models.tester)')
 run "two mandatory fields missing" 2 "$check_script" "$dir"

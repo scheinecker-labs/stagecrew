@@ -46,6 +46,7 @@
     { "name": "revise_cap", "mandatory": false, "type": "positive_integer", "default": 3 },
     { "name": "wallclock_min", "mandatory": false, "type": "positive_integer", "default": 240 },
     { "name": "ci_poll_cap_min", "mandatory": false, "type": "positive_integer", "default": 30 },
-    { "name": "co_authors", "mandatory": false, "type": "string_list", "default": [] }
+    { "name": "co_authors", "mandatory": false, "type": "string_list", "default": [] },
+    { "name": "test_layers", "mandatory": false, "type": "layer_list", "default": null }
   ]
 }
