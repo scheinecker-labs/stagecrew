@@ -145,12 +145,15 @@ expect structure '[.gaps[] | [.section, .problem]]' \
 values=$work/empty-values
 cp -a "$repo" "$values"
 printf '%s\n' 'jobs:' '  ::' '  test:' >"$values/.github/workflows/odd.yml"
-jq 'del(.test_layers) | .smoke_test = ""' "$root/stagecrew.json" >"$values/stagecrew.json"
-file=$(copy empty-smoke)
+jq 'del(.test_layers) | .smoke_test = "make smoke"' "$root/stagecrew.json" >"$values/stagecrew.json"
+file=$(copy empty-job)
 replace "$file" 'Test Plan' '- `tests/test_gaps.py`: run in layer `smoke`.' '- `tests/test_a.py`: run in CI job `test`.' \
   '- `tests/tz.py`: run by `tests/run`.'
-run empty-smoke 2 "$check" "$values" --body-file "$file"
-expect empty-smoke '[.gaps[].problem | startswith("test file tests/tz.py ")]' '[true]'
+run empty-job 2 "$check" "$values" --body-file "$file"
+expect empty-job '[.gaps[].problem | startswith("test file tests/tz.py ")]' '[true]'
+jq 'del(.test_layers) | .smoke_test = ""' "$root/stagecrew.json" >"$values/stagecrew.json"
+run empty-smoke 3 "$check" "$values" --body-file "$file"
+one_line empty-smoke
 jq '.test_layers = [{name: "unit", command: "tests/run\n"}]' "$root/stagecrew.json" >"$values/stagecrew.json"
 run newline-command 0 "$check" "$values" --body-file "$clean"
 
@@ -182,9 +185,12 @@ one_line config-check-fails
 flat=$(tr '\n' ' ' <"$create_skill" | tr -s ' ')
 for sentence in \
   'Run `scripts/spec-check <repo-path> --body-file <file>` before `gh issue create`.' \
-  'On exit 2, show the gaps and file nothing.'; do
+  'On exit 2, show the gaps and file nothing.' \
+  '**Test Plan**: every list line whose first backticked token is a test file names how it runs:'; do
   [[ $flat == *"$sentence"* ]] || fail "create-issue SKILL.md lacks: $sentence"
 done
+old_plan_rule='starts with a test file'
+[[ $flat != *"$old_plan_rule"* ]] || fail "create-issue SKILL.md still says: $old_plan_rule"
 
 [ "$failures" -eq 0 ] && echo "spec-check: all passed"
 exit $((failures > 0))

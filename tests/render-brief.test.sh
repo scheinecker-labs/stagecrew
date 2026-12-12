@@ -105,6 +105,9 @@ for f in "$critic" "$root/skills/work-issue/stages/critic.md"; do
   ! grep -qF 'security-review' "$f" || fail "critic: mentions security-review: $(grep -nF 'security-review' "$f")"
 done
 says "critic: deferred forms" "$critic" 'one of the only two forms you may use: `check: <name>`' '`pr-body: <text>`'
+says "critic: appended report" "$critic" \
+  'The block appended after this brief is the `diff-smells` report of the added lines, or its unavailable line:' \
+  'facts for you to judge, not verdicts.'
 
 review_heading='## Review rules'
 review_section="$review_heading"$'\n\n- Name every meaningful literal.\n- Test through the real entry point.'

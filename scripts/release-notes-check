@@ -9,7 +9,7 @@
 # Prints <notes-file>:<line>: deny: <term> and <notes-file>:<line>: section-order: <heading> (a
 #   required heading before one listed earlier) by line, then <notes-file>: missing-section: <heading>.
 # Exit: 0 clean, no output; 1 findings; 3 unavailable (usage, practice file missing or without
-#   "## Deny list", notes unreadable), one line on stderr only.
+#   "## Deny list" or without a "- <term>" item in it, notes unreadable), one line on stderr only.
 set -euo pipefail
 shopt -s globasciiranges
 unavailable() { echo "release-notes-check: unavailable: $1" >&2; exit 3; }
@@ -67,6 +67,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   fi
 done <"$howto"
 $has_deny || unavailable "practice file has no '## $deny_section': $howto"
+[ "${#deny[@]}" -gt 0 ] || unavailable "practice file has no term in '## $deny_section': $howto"
 
 declare -A first_at=()
 by_line=() lineno=0

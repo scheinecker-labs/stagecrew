@@ -51,7 +51,7 @@ complete='{
   "pr_base": "main",
   "commit_format": "conventional",
   "syntax_check": "make lint",
-  "smoke_test": "",
+  "smoke_test": "make test",
   "commit_identity": {"name": "Example Author", "email": "12345+example@users.noreply.github.com"},
   "models": {"validator": "haiku", "implementer": "opus", "tester": "sonnet", "critic": "fable"},
   "efforts": {"critic": "max"},
@@ -69,12 +69,22 @@ dir=$(fixture complete .)
 run "complete" 0 "$check_script" "$dir"
 expect "complete: stages" .stages \
   '{"validator":{"model":"haiku","effort":null},"implementer":{"model":"opus","effort":null},"tester":{"model":"sonnet","effort":null},"critic":{"model":"fable","effort":"max"}}'
-expect "complete: empty mandatory string is set" .standards.smoke_test '""'
 expect "complete: set optional field" .standards.deploy_command '"make deploy"'
 expect "complete: defaults" '.standards | [.linter, .docs_command, .hard_gates, .default_oos, .ac_templates, .revise_cap, .wallclock_min]' \
   '["","",[],[],[],3,240]'
 
-expect "complete: implicit smoke layer" .standards.test_layers '[{"name":"smoke","command":""}]'
+expect "complete: implicit smoke layer" .standards.test_layers '[{"name":"smoke","command":"make test"}]'
+
+dir=$(fixture empty-mandatory '.commit_format = ""')
+run "empty mandatory string" 0 "$check_script" "$dir"
+expect "empty mandatory string: set" .standards.commit_format '""'
+
+for field in syntax_check smoke_test; do
+  dir=$(fixture "empty-$field" ".$field = \"\"")
+  run "empty $field" 2 "$check_script" "$dir"
+  expect "empty $field: invalid" '[.invalid, .missing, .standards]' \
+    "[[{\"field\":\"$field\",\"problem\":\"expected a non-empty command\"}],[],null]"
+done
 
 layers='[{"name":"unit","command":"make unit"},{"name":"integration-2","command":"make it"}]'
 dir=$(fixture layers ".test_layers = $layers")

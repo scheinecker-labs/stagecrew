@@ -129,6 +129,11 @@ one_line practice-missing
 printf '%s\n' '## Required sections' '- New' '### Deny list' '- wip' >"$work/no-deny.md"
 run practice-without-deny-list 3 "$clean" --howto "$work/no-deny.md"
 one_line practice-without-deny-list
+printf '%s\n' '## Deny list' 'No terms yet.' '- ' '-   ' '### Process words' '## Required sections' '- New' \
+  >"$work/empty-deny.md"
+run empty-deny-list 3 "$clean" --howto "$work/empty-deny.md"
+one_line empty-deny-list
+[[ $err == *"$work/empty-deny.md" ]] || fail "empty-deny-list: stderr does not name the practice file: $err"
 run notes-unreadable 3 "$work/absent-notes.md" --howto "$howto"
 one_line notes-unreadable
 for args in '' "--howto" "$clean --howto" "$clean $clean" "$clean --since x"; do

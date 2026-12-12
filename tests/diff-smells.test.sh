@@ -102,6 +102,14 @@ smells literals
 expect literals "[.findings[] | select(.kind == $repeated) | [.file, .line, .detail]]" \
   '[["lit.py",1,"\"three\" at lit.py:1, lit.sh:1, lit.sh:2"],["lit.py",4,"7 at lit.py:4, lit.py:5, lit.sh:3"]]'
 
+fixture empty-strings
+put empty.sh 'a=""' 'b=""' 'c=""' "d=''" "e=''" "f=''" 'g=" "' 'h=" "' 'i=" "'
+put empty.js 'let a = "";' "let b = '';" 'let c = "";' 'let x = "x";' 'let y = "x";' 'let z = "x";'
+put empty.ts 'let p = ``;' 'let q = ``;' 'let r = ``;'
+smells empty-strings
+expect empty-strings "[.findings[] | select(.kind == $repeated) | .detail]" \
+  '["\"x\" at empty.js:4, empty.js:5, empty.js:6","\" \" at empty.sh:7, empty.sh:8, empty.sh:9","\"\" at empty.ts:1, empty.ts:2, empty.ts:3"]'
+
 fixture ratio
 put ratio.sh '# one' 'a=x' '' '# two' 'b=y' 'c=z' '  # three' '' 'd=w' 'e=v' '# four' 'f=u'
 smells ratio
