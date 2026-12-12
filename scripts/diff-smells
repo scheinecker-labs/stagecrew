@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# Usage: scripts/diff-smells <repo-path> <base> <head>
+# Reports, on the lines git diff <base>...<head> adds: comments matching history_marker, literals
+#   added min_repeats times or more, the comment-to-code ratio per file and in total. Comment syntax
+#   comes from the file extension (syntax_by_extension); other files are skipped. Prints
+#   {findings: [{file, line, kind, detail}], ratio: {total, files: {<file>: <ratio>}}, skipped}.
+# Exit: 0 report printed, findings included; 3 unavailable, one line on stderr only.
+set -euo pipefail
+usage="usage: diff-smells <repo-path> <base> <head>"
+history_kind=history
+literal_kind=repeated-literal
+history_marker='\bround [0-9]+|\bpreviously\b|\bno longer\b|#[0-9]+|\badr[- ]?[0-9]+|docs/adr/'
+min_repeats=3
+ignored_numbers='0 1'
+syntax_by_extension='sh:sh bash:sh py:py js:c mjs:c cjs:c jsx:c ts:c tsx:c mts:c cts:c go:c'
+
+unavailable() { echo "diff-smells: unavailable: $1" >&2; exit 3; }
+[ "$#" -eq 3 ] || unavailable "$usage"
+repo=$1 base=$2 head=$3
+for tool in git jq; do command -v "$tool" >/dev/null 2>&1 || unavailable "$tool not found"; done
+git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || unavailable "not a git repository: $repo"
+for ref in "$base" "$head"; do
+  git -C "$repo" rev-parse --verify --quiet "$ref^{commit}" >/dev/null || unavailable "unknown revision: $ref"
+done
+
+diff_args=(-c core.quotePath=false -C "$repo" diff --no-color --no-ext-diff --no-textconv
+  --src-prefix=a/ --dst-prefix=b/ "$base...$head")
+names=$(git "${diff_args[@]}" --name-only --diff-filter=d) || unavailable "git diff $base...$head failed"
+patch=$(git "${diff_args[@]}" -U0) || unavailable "git diff $base...$head failed"
+
+# One record per added line of a supported file, "A file line comment-only non-blank comment-text",
+# and one per literal in its code, "L file line s|n literal"; fields are tab-separated.
+records=$(awk -v table="$syntax_by_extension" '
+  BEGIN {
+    n = split(table, pairs, " ")
+    for (i = 1; i <= n; i++) { split(pairs[i], kv, ":"); syntax_of[kv[1]] = kv[2] }
+  }
+  function syntax_for(path,   base, ext) {
+    base = path; sub(/.*\//, "", base)
+    if (base !~ /\./) return ""
+    ext = tolower(base); sub(/.*\./, "", ext)
+    return (ext in syntax_of) ? syntax_of[ext] : ""
+  }
+  function literal(type, text) { printf "L\t%s\t%d\t%s\t%s\n", file, line, type, text }
+  # Splits t into comment text and code, emitting each single-line literal of the code.
+  function scan(t,   n, i, c, q, buf, num) {
+    comment = ""; code = 0; n = length(t); i = 1
+    if (line == 1 && substr(t, 1, 2) == "#!") { code = 1; return }
+    while (i <= n) {
+      c = substr(t, i, 1)
+      if (block) {
+        if (substr(t, i, 2) == "*/") { comment = comment "*/"; block = 0; i += 2 } else { comment = comment c; i++ }
+        continue
+      }
+      if (triple != "") {
+        code = 1
+        if (substr(t, i, 3) == triple) { triple = ""; i += 3 } else i++
+        continue
+      }
+      if (q != "") {
+        if (c == "\\" && !(syntax == "sh" && q == "\047")) { buf = buf substr(t, i, 2); i += 2; continue }
+        if (c == q) { literal("s", buf); q = "" } else buf = buf c
+        i++; continue
+      }
+      if (c == "\\") { code = 1; i += 2; continue }
+      if (syntax == "py" && (substr(t, i, 3) == "\"\"\"" || substr(t, i, 3) == "\047\047\047")) {
+        triple = substr(t, i, 3); code = 1; i += 3; continue
+      }
+      if (c == "\"" || c == "\047" || (c == "`" && syntax == "c")) { q = c; buf = ""; code = 1; i++; continue }
+      if (syntax == "c" && substr(t, i, 2) == "//") { comment = comment substr(t, i); break }
+      if (syntax == "c" && substr(t, i, 2) == "/*") { comment = comment "/*"; block = 1; i += 2; continue }
+      if (c == "#" && syntax != "c" && (syntax == "py" || i == 1 || substr(t, i - 1, 1) ~ /[ \t]/)) {
+        comment = comment substr(t, i); break
+      }
+      if (c ~ /[0-9]/ && (i == 1 || substr(t, i - 1, 1) !~ /[A-Za-z0-9_$.]/)) {
+        num = substr(t, i); match(num, /^[0-9]+(\.[0-9]+)?/); num = substr(num, 1, RLENGTH)
+        if (substr(t, i + RLENGTH, 1) !~ /[A-Za-z_]/) literal("n", num)
+        code = 1; i += RLENGTH; continue
+      }
+      if (c !~ /[ \t]/) code = 1
+      i++
+    }
+  }
+  /^diff --git / { header = 1; file = ""; next }
+  header && /^\+\+\+ / {
+    file = (substr($0, 5) == "/dev/null") ? "" : substr($0, 7); sub(/\t$/, "", file)
+    syntax = (file == "") ? "" : syntax_for(file); next
+  }
+  /^@@ / {
+    header = 0; block = 0; triple = ""
+    match($0, /\+[0-9]+/); line = substr($0, RSTART + 1, RLENGTH - 1) + 0; next
+  }
+  header || syntax == "" || !/^\+/ { next }
+  {
+    t = substr($0, 2); scan(t)
+    blank = (t ~ /^[ \t\r]*$/)
+    printf "A\t%s\t%d\t%d\t%d\t%s\n", file, line, (!blank && comment != "" && !code), !blank, comment
+    line++
+  }' <<<"$patch") || unavailable "cannot parse the diff"
+
+jq -n -R --arg names "$names" --arg table "$syntax_by_extension" --arg marker "$history_marker" \
+  --arg history "$history_kind" --arg repeated "$literal_kind" --argjson min "$min_repeats" \
+  --arg ignored "$ignored_numbers" '
+  def rounded: . * 100 | round / 100;
+  ($table | split(" ") | map(split(":")[0])) as $exts
+  | ($ignored | split(" ") | map(tonumber)) as $ignored_values
+  | [inputs | split("\t")] as $records
+  | [$records[] | select(.[0] == "A")
+      | {file: .[1], line: (.[2] | tonumber), comment_only: (.[3] == "1"), non_blank: (.[4] == "1"),
+         comment: (.[5:] | join("\t") | sub("^\\s+"; "") | sub("\\s+$"; ""))}] as $lines
+  | [$records | to_entries[] | select(.value[0] == "L") | .key as $i | .value
+      | select(.[3] == "s" or ((.[4] | tonumber) as $v | $ignored_values | any(. == $v) | not))
+      | {i: $i, file: .[1], line: (.[2] | tonumber),
+         text: (if .[3] == "s" then .[4:] | join("\t") | tojson else .[4] end)}] as $literals
+  | {findings: ([$lines[] | select(.comment | test($marker; "i"))
+        | {file, line, kind: $history, detail: "\(.comment | match($marker; "i").string) in: \(.comment)"}]
+      + [$literals | group_by(.text)[] | select(length >= $min) | sort_by(.i)
+        | {file: .[0].file, line: .[0].line, kind: $repeated,
+           detail: "\(.[0].text) at \(map("\(.file):\(.line)") | join(", "))"}]
+      | sort_by(.file, .line, .kind)),
+     ratio: ([$lines | group_by(.file)[] | {file: .[0].file, comments: map(select(.comment_only)) | length,
+          lines: map(select(.non_blank)) | length} | select(.lines > 0)] as $files
+       | {total: (($files | map(.comments) | add // 0) as $c | ($files | map(.lines) | add // 0) as $n
+            | if $n > 0 then $c / $n | rounded else 0 end),
+          files: ($files | map({(.file): (.comments / .lines | rounded)}) | add // {})}),
+     skipped: [$names | split("\n")[] | select(. != "")
+       | select(split("/") | last | (test("\\.") and ((split(".") | last | ascii_downcase) as $e
+           | $exts | any(. == $e))) | not)] | sort}
+  ' <<<"$records" || unavailable "cannot build the report"

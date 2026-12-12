@@ -32,6 +32,8 @@ items_heading=$(jq -r .markers.critic_items "$fields")
 summary_marker=$(jq -r .markers.implementer_summary "$fields")
 critic_item="blocker: the claim stays after a stop"
 released_marker='## [claim:released]'
+smells_unavailable='diff-smells: unavailable — '
+smells_base=''
 own_email=1+loop@users.noreply.github.com
 export GIT_AUTHOR_NAME=Loop GIT_COMMITTER_NAME=Loop GIT_AUTHOR_EMAIL=$own_email GIT_COMMITTER_EMAIL=$own_email
 
@@ -106,6 +108,18 @@ stage_comment() {
   "$scripts/audit-line" "$1" --model "$3" --effort "$4" --verdict "$2"
 }
 
+# Usage: smells; runs scripts/diff-smells on the worktree against $smells_base, origin/<pr_base> when
+# empty, and leaves what the Critic's brief gets in $tmp/smells.md.
+smells() {
+  local rc=0 base=${smells_base:-origin/$(jq -r .standards.pr_base "$config")}
+  "$scripts/diff-smells" "$worktree" "$base" HEAD >"$tmp/smells.md" 2>"$tmp/smells.err" || rc=$?
+  case $rc in
+    0) ;;
+    3) printf '%s%s\n' "$smells_unavailable" "$(<"$tmp/smells.err")" >"$tmp/smells.md" ;;
+    *) fail "$name: diff-smells exit $rc: $(<"$tmp/smells.err")"; return 1 ;;
+  esac
+}
+
 # Usage: dispatch; renders the brief of the stage in $step, answers with the next stubbed verdict,
 # posts and records it.
 dispatch() {
@@ -117,6 +131,7 @@ dispatch() {
   [ "$model $effort" = "$want" ] || fail "$name: dispatch of $stage with model and effort '$model $effort', want '$want'"
   local appended=()
   if [ "$stage" = implementer ] && [ -f "$tmp/sent-back.md" ]; then appended=(--append-file "$tmp/sent-back.md"); fi
+  if [ "$stage" = critic ]; then smells || return 1; appended=(--append-file "$tmp/smells.md"); fi
   run "$name: render-brief $stage" 0 "$scripts/render-brief" --stage "$stage" --run "$state" --config "$config" \
     --out "$tmp/briefs" --set slug="$repo" --set branch="$run_branch" --set worktree="$worktree" \
     "${appended[@]+"${appended[@]}"}" || return 1
@@ -291,6 +306,19 @@ claimed_and_removed
 calls | grep -q '^pr create' || fail "happy: no PR was opened: $(calls)"
 jq -e '.verdict == "PASS"' "$tmp/tester.json" >/dev/null || fail "happy: tester: $(cat "$tmp/tester.json" "$tmp/tester.err")"
 [ "${#queue[@]}" -eq 0 ] || fail "happy: stubbed verdicts left over: ${queue[*]}"
+jq -e 'has("findings") and has("ratio") and has("skipped")' "$tmp/smells.md" >/dev/null \
+  || fail "happy: diff-smells printed no report: $(cat "$tmp/smells.md" "$tmp/smells.err")"
+[[ $(<"${briefs[2]}") == *"$(<"$tmp/smells.md")" ]] || fail "happy: the critic brief lacks the diff-smells report"
+
+smells_base=origin/missing-base
+drive smells-unavailable validator:GO implementer:PASS critic:APPROVE || fail "smells-unavailable: the drive ended early"
+smells_base=''
+expect_actions "dispatch validator" "dispatch implementer" "script tester" "dispatch critic" "script closer" \
+  "done closer: closer merged"
+[[ $(<"$tmp/smells.err") == 'diff-smells: unavailable: '* ]] || fail "smells-unavailable: stderr $(<"$tmp/smells.err")"
+grep -qxF "$smells_unavailable$(<"$tmp/smells.err")" "${briefs[2]}" \
+  || fail "smells-unavailable: the critic brief lacks the line $smells_unavailable$(<"$tmp/smells.err")"
+! grep -qF '"findings"' "${briefs[2]}" || fail "smells-unavailable: the critic brief carries a report"
 
 drive validator-stop validator:STOP || fail "validator-stop: the drive ended early"
 expect_actions "dispatch validator" "stop validator: validator STOP" release cleanup
@@ -345,7 +373,7 @@ done
 last=0
 for step_text in scripts/preflight-probe scripts/config-check scripts/claim-id 'scripts/claim acquire' \
   'scripts/claim resume-route' '--jq .head.ref' 'scripts/worktree create' 'scripts/run-state init' scripts/next-step \
-  scripts/render-brief 'scripts/run-state record' scripts/critic-verdict scripts/tester scripts/closer \
+  scripts/render-brief scripts/diff-smells 'scripts/run-state record' scripts/critic-verdict scripts/tester scripts/closer \
   scripts/rethink 'scripts/claim release' 'scripts/worktree cleanup'; do
   line=$(grep -nF -m1 -- "$step_text" "$skill" | cut -d: -f1 || true)
   [ -n "$line" ] && [ "$line" -ge "$last" ] || { fail "SKILL.md: $step_text missing or out of order"; continue; }
