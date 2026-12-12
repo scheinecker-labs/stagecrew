@@ -2,8 +2,9 @@
 # Usage: scripts/spec-check <repo-path> (--body-file <file> | --issue <slug> <issue>)
 # Checks the structure of an issue body: each of required_sections is a level-2 heading with
 #   content; each non-blank line under Acceptance Criteria starts with "- [ ] " or "- [x] "; each
-#   backticked token on a Files to Touch list line is tracked in <repo-path>, as a file or a
-#   directory, or sits under "### New", and a missing one gets up to max_proposals tracked files of
+#   backticked token on a Files to Touch list line, less a leading "./" and a trailing "/", is
+#   non-empty and tracked in <repo-path>, as a file or a directory, or sits under a level-3 heading
+#   whose first word is "New", and a missing one gets up to max_proposals tracked files of
 #   its directory, ranked by the common prefix of the basenames less extension (one character at
 #   least), ties in path order; a Test Plan list line whose first backticked token is a test file
 #   (scripts/test-file-rule) names a backticked layer name or command of standards.test_layers
@@ -22,6 +23,7 @@ ac_section="Acceptance Criteria"
 files_section="Files to Touch"
 plan_section="Test Plan"
 new_heading=New
+new_sub="^$new_heading([^[:alnum:]]|\$)"
 max_proposals=3
 checkbox='^- \[[ x]\] '
 list_line='^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]'
@@ -80,8 +82,8 @@ proposals() {
 check_paths() {
   local t
   while IFS= read -r t; do
-    [ -n "$t" ] || continue
     t=${t#./} t=${t%/}
+    [ -n "$t" ] || { gap "$files_section" "$n" "empty path"; continue; }
     [ -n "${tracked[$t]:-}" ] || [ -n "${tracked[$t/]:-}" ] && continue
     mapfile -t near < <(proposals "$t")
     gap "$files_section" "$n" "not tracked and not under ### $new_heading: $t" "${near[@]+"${near[@]}"}"
@@ -118,7 +120,7 @@ while IFS= read -r line; do
   [ -z "$section" ] || has_content[$section]=1
   case $section in
     "$ac_section") [[ $line =~ $checkbox ]] || gap "$ac_section" "$n" "not a checkbox line" ;;
-    "$files_section") ((listed)) && [ "$sub" != "$new_heading" ] && check_paths "$line" ;;
+    "$files_section") ((listed)) && ! [[ $sub =~ $new_sub ]] && check_paths "$line" ;;
     "$plan_section") ((listed)) && check_plan "$line" ;;
   esac
 done <<<"$body"

@@ -103,6 +103,23 @@ expect nearest-ties '.gaps[1].proposals' '["tests/test_a.py","tests/test_gaps.py
 expect nearest-none '[.gaps[2].problem, .gaps[2].proposals]' '["not tracked and not under ### New: docs/guide.md",[]]'
 expect nearest-new '.gaps | length' 3
 
+file=$(copy minimum)
+replace "$file" 'Files to Touch' '- `scripts/zap`'
+run minimum 2 "$check" "$repo" --body-file "$file"
+expect minimum '[.gaps[] | [.problem, .proposals]]' '[["not tracked and not under ### New: scripts/zap",[]]]'
+
+file=$(copy empty-path)
+replace "$file" 'Files to Touch' '- `/`' '- `./`'
+run empty-path 2 "$check" "$repo" --body-file "$file"
+expect empty-path '[.gaps[] | [.section, .problem]]' '[["Files to Touch","empty path"],["Files to Touch","empty path"]]'
+
+file=$(copy new-prefix)
+replace "$file" 'Files to Touch' '### New (only if needed)' '- `docs/new.md`' '### Changed (only if needed)' '- `docs/gone.md`' \
+  '### Newer' '- `docs/newer.md`'
+run new-prefix 2 "$check" "$repo" --body-file "$file"
+expect new-prefix '[.gaps[].problem]' \
+  '["not tracked and not under ### New: docs/gone.md","not tracked and not under ### New: docs/newer.md"]'
+
 file=$(copy plan)
 replace "$file" 'Test Plan' \
   '- `tests/a.test.sh`: run it.' \

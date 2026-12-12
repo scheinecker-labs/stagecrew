@@ -143,7 +143,9 @@ spec_check() {
     2)
       spec_gaps=1
       { printf '%s\n\n' "$gaps_heading"
-        jq -r '.gaps[] | "- \(.section), line \(.line // "none"): \(.problem)"' "$tmp/spec-check.json"; } >"$tmp/gaps.md"
+        jq -r '.gaps[] | "- \(.section), line \(.line // "none"): \(.problem)"
+          + if .proposals == [] then "" else "; proposals: \(.proposals | map("`\(.)`") | join(", "))" end' \
+          "$tmp/spec-check.json"; } >"$tmp/gaps.md"
       gh issue comment "$issue" --repo "$repo" --body "$(<"$tmp/gaps.md")"
       run "$name: record spec-check" 0 "$scripts/run-state" record validator STOP --detail-file "$tmp/spec-check.json" ;;
     3) printf '%s%s\n' "$spec_unavailable" "$(<"$tmp/spec-check.err")" >"$tmp/spec-check.md" ;;
@@ -365,13 +367,15 @@ expect_actions "dispatch validator" "stop validator: validator STOP" release cle
 claimed_and_removed
 ! calls | grep -q '^pr create' || fail "validator-stop: a PR was opened"
 
-issue_body=$(printf '%s\n' "${body_head[@]}" "${body_tail[@]}")
+issue_body=$(printf '%s\n' "${body_head[@]}" '- `stagecrew.yml`' "${body_tail[@]}")
 drive spec-check-stop || fail "spec-check-stop: the drive ended early"
 issue_body=$clean_body
 expect_actions "spec-check gaps" "stop validator: validator STOP" release cleanup
 [ "${#briefs[@]}" -eq 0 ] || fail "spec-check-stop: briefs rendered: ${briefs[*]}"
-jq -e --arg h "$gaps_heading" 'any(.comments[].body; startswith($h) and contains("Test Plan"))' "$GH_STUB_DIR/issue.json" >/dev/null \
-  || fail "spec-check-stop: no comment starting $gaps_heading that names the Test Plan"
+gap_line="- Files to Touch, line $((${#body_head[@]} + 1)): not tracked and not under ### New: stagecrew.yml; proposals: \`stagecrew.json\`"
+jq -e --arg h "$gaps_heading" --arg l "$gap_line" \
+  'any(.comments[].body; startswith($h) and contains("Test Plan") and any(split("\n")[]; . == $l))' "$GH_STUB_DIR/issue.json" >/dev/null \
+  || fail "spec-check-stop: no comment starting $gaps_heading that names the Test Plan and has the line: $gap_line"
 [ "$(release_count)" -eq 1 ] || fail "spec-check-stop: $(release_count) claim releases, want 1: $(releases)"
 claimed_and_removed
 
@@ -422,7 +426,8 @@ for sentence in \
   'Its last line is the audit line, which names that model and that effort' \
   'Only a safety or permission refusal stops a stage: a hook or gate that denies or asks, the merge gate, a permission denial.' \
   'A harness usage hint is not a refusal: follow it, and the stage continues.' \
-  'run `scripts/run-state wait-start` before the wait and `scripts/run-state wait-end` after it. That time does not count against the wallclock.'; do
+  'run `scripts/run-state wait-start` before the wait and `scripts/run-state wait-end` after it. That time does not count against the wallclock.' \
+  'one list line per gap (its section, line, problem and proposals, if any)'; do
   [[ $flat == *"$sentence"* ]] || fail "SKILL.md lacks: $sentence"
 done
 

@@ -47,7 +47,7 @@ Ask `scripts/next-step "$STAGECREW_TMP_DIR/run.json"` and act on its `action`.
    instead, and the Critic reviews without the report. The Validator's brief comes after
    `scripts/spec-check <worktree> --issue <slug> <issue>`, run right before; on its exit 2, render
    and dispatch nothing: post one comment, `## [spec-check] gaps` and one list line per gap (its
-   section, line and problem), without an audit line, then
+   section, line, problem and proposals, if any), without an audit line, then
    `scripts/run-state record validator STOP --detail-file <its output>`, and ask `next-step`,
    which prints `stop`. On its exit 3, the brief also gets `--append-file` with the line
    `spec-check: unavailable — <its stderr line>`. The `merge` route replays the Validator and
