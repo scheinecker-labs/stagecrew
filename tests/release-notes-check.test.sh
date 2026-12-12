@@ -14,6 +14,7 @@ export TMPDIR=$work/tmp
 mkdir -p "$TMPDIR"
 failures=0
 unavailable_prefix='release-notes-check: unavailable: '
+usage_prefix="${unavailable_prefix}usage: "
 howto=$work/HOWTO.md
 template_term=hotfix
 
@@ -102,6 +103,20 @@ printf '%s\n' '## Deny list' '- absent term' >"$work/deny-only.md"
 run no-required-sections 0 "$order" --howto "$work/deny-only.md"
 silent no-required-sections
 
+printf '%s\n' '# Practice' '## Deny list' '- wip' '### Process words' '- merge' >"$work/sub-howto.md"
+sub=$(notes sub '## New' 'We merge it.')
+run deny-sub-heading 1 "$sub" --howto "$work/sub-howto.md"
+expect_out deny-sub-heading "$sub:2: deny: merge"
+
+printf '%s\n' '## Deny list' '- ' '- wip' >"$work/empty-item-howto.md"
+run empty-deny-item 0 "$clean" --howto "$work/empty-item-howto.md"
+silent empty-deny-item
+
+printf '%s\n' '## Deny list' '- wip' '## Required sections' '- One' '- Two' '- Three' >"$work/three-howto.md"
+once=$(notes once '## Three' '## One' '## Two')
+run section-order-once 1 "$once" --howto "$work/three-howto.md"
+expect_out section-order-once "$once:1: section-order: Three"
+
 mkdir -p "$work/repo/docs/release-notes"
 cp -f "$howto" "$work/repo/docs/release-notes/HOWTO.md"
 cd "$work/repo"
@@ -117,8 +132,9 @@ one_line practice-without-deny-list
 run notes-unreadable 3 "$work/absent-notes.md" --howto "$howto"
 one_line notes-unreadable
 for args in '' "--howto" "$clean --howto" "$clean $clean" "$clean --since x"; do
-  run "usage '$args'" 3 $args
+  run "usage '$args'" 3 --howto "$howto" $args
   one_line "usage '$args'"
+  [[ $err == "$usage_prefix"* ]] || fail "usage '$args': stderr does not name the usage: $err"
 done
 
 grep -qx -- "- $template_term" "$template" || fail "template deny list lacks $template_term"
@@ -129,6 +145,12 @@ silent template-clean
 echo "Shipped as a ${template_term^^}." >>"$clean_t"
 run template-deny-term 1 "$clean_t" --howto "$template"
 expect_out template-deny-term "$clean_t:8: deny: $template_term"
+forms=$(notes template-forms 'We refactored exports, merged two pull requests and shipped hotfixes from staging branches.')
+run template-inflections 1 "$forms" --howto "$template"
+inflected=()
+for term in refactored 'pull requests' merged branches hotfixes staging; do inflected+=("$forms:1: deny: $term"); done
+expect_out template-inflections "${inflected[@]}" "$forms: missing-section: What's new" \
+  "$forms: missing-section: Improvements" "$forms: missing-section: Fixes"
 
 flat=$(tr '\n' ' ' <"$skill" | tr -s ' ')
 sentence='Copy `skills/release-notes/HOWTO.md.template` to `docs/release-notes/HOWTO.md` and adapt its deny list.'

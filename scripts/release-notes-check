@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: scripts/release-notes-check <notes-file> [--howto <file>]
 # Checks a notes file against a practice file (default docs/release-notes/HOWTO.md): the "- <term>"
-#   lines of its "## Deny list" and the "- <heading>" lines of its "## Required sections".
+#   lines of its "## Deny list" and the "- <heading>" lines of its "## Required sections". A section
+#   ends at the next "# " or "## " heading; "###" sub-headings stay inside it.
 # A term matches on any notes line, case-insensitively, literally and as whole words: the characters
 #   around it are not [A-Za-z0-9_], or are the line's start or end. A heading is a "## <text>" line,
 #   trailing whitespace trimmed, case-sensitive; without "## Required sections" it is not checked.
@@ -17,6 +18,7 @@ default_howto=docs/release-notes/HOWTO.md
 deny_section='Deny list'
 required_section='Required sections'
 heading_re='^## +(.*)$'
+section_end_re='^##?( |$)'
 item_re='^- +(.*)$'
 
 notes='' howto=$default_howto
@@ -53,7 +55,7 @@ while IFS= read -r line || [ -n "$line" ]; do
     rtrim "${BASH_REMATCH[1]}"
     section=$trimmed
     if [ "$section" = "$deny_section" ]; then has_deny=true; fi
-  elif [[ $line == '#'* ]]; then
+  elif [[ $line =~ $section_end_re ]]; then
     section=''
   elif [[ $line =~ $item_re ]]; then
     rtrim "${BASH_REMATCH[1]}"

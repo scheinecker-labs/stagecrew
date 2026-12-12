@@ -14,14 +14,23 @@ without tooling.
 ## Deny list
 
 Terms that never appear in the notes, one per line. Each matches case-insensitively and as whole
-words. Adapt the list to this repository.
+words, so list every form a writer uses. Adapt the list to this repository.
 
 - refactor
+- refactored
+- refactoring
 - pull request
+- pull requests
 - commit
+- commits
+- committed
 - merge
+- merged
+- merges
 - branch
+- branches
 - hotfix
+- hotfixes
 - staging
 - TODO
 - WIP
