@@ -1,0 +1,83 @@
+---
+name: work-issue
+description: Drive one GitHub issue through Validator, Implementer, Tester, Critic and Closer to a merged pull request. Scripts decide the next step; this skill runs them in order and dispatches the stages they name. Triggers: /work-issue, work issue.
+---
+
+# /work-issue
+
+`/work-issue <issue>`, run from the repository's checkout `<repo-path>`; `<slug>` is its
+`owner/repo`. Every `scripts/` path is relative to the plugin root, two directories above this
+file; every script prints JSON and states its contract in its header. A script of steps 1 to 5
+that exits other than 0 gets the reaction for that exit in `preflight.md` next to this file. In
+the loop, an exit this file does not name ends the run.
+
+## Sequence
+
+1. `scripts/preflight-probe`. Export its `tmp_dir` as `STAGECREW_TMP_DIR` for every later call.
+2. `scripts/config-check <repo-path> > "$STAGECREW_TMP_DIR/config.json"`. This file is the
+   `<config.json>` of every later call.
+3. The claim. `scripts/claim-id` prints this run's `<agent>`, then
+   `scripts/claim acquire <slug> <issue> --agent-id <agent>`. When it refuses because an open PR
+   already closes the issue, `scripts/claim resume-route <slug> <issue>` instead: route `stop`
+   ends the run; route `merge` goes on at step 4 and resumes at the Closer with its `pr`.
+4. The branch is `branch_pattern` from `<config.json>`, `<short>` two or three words of the
+   issue title. `scripts/worktree create <repo-path> <issue> --branch <branch>`; its
+   `worktree_path` is `<worktree>`.
+5. `scripts/run-state init <issue> --config <config.json>`. On the `merge` route, replay the
+   issue's latest Validator `GO`, Implementer `PASS`, Tester `PASS` and Critic `APPROVE`
+   comments with `run-state record`, as step 4 of the loop records them; `next-step` then names
+   the Closer.
+6. The loop below, until `next-step` prints `done` or `stop`.
+7. The exit below.
+
+## Loop
+
+Ask `scripts/next-step "$STAGECREW_TMP_DIR/run.json"` and act on its `action`.
+
+**`dispatch`**: a subagent runs the stage.
+
+1. Render its brief:
+   `scripts/render-brief --stage <stage> --run "$STAGECREW_TMP_DIR/run.json" --config <config.json> --out "$STAGECREW_TMP_DIR/briefs" --set slug=<slug> --set branch=<branch> --set worktree=<worktree>`.
+   From round 2 on, the Implementer's brief also gets `--append-file` with the comment whose
+   verdict sent the run back.
+2. Dispatch the stage with the `model` and `effort` that `next-step` printed. Pass both to the
+   Agent tool as its `model` and `effort` parameters, and the rendered brief at `path` as the
+   prompt; an effort of `default` means no `effort` parameter. Never pick a model or an effort
+   yourself.
+3. The stage posts its comment and returns it. Its last line is the audit line, which names
+   that model and that effort; a comment without it is not a verdict.
+4. Record the verdict from the comment's first line,
+   `scripts/run-state record <stage> <verdict> --detail-file <comment>`. For the Critic, run
+   `scripts/critic-verdict <comment>` and record the verdict it prints, with
+   `--deferred-file <file>`: the criteria the Critic marked deferred, one per line, each
+   `check: <name>` or `pr-body: <text>`.
+
+**`script`**: the stage's own script runs it; no subagent.
+
+- `tester`: `scripts/tester <worktree> --run "$STAGECREW_TMP_DIR/run.json" --config <config.json>`.
+  Exit 0 records `PASS`, 1 `FAIL`, 2 `ERROR`, 3 `UNAVAILABLE`, each with its output as
+  `--detail-file`. After `UNAVAILABLE`, `next-step` dispatches the Tester brief instead.
+- `closer`: open or refresh the PR and run `scripts/closer` as `stages/closer.md` says, react to
+  its exit by that brief's table, and record the `verdict` it prints.
+
+**`done`** or **`stop`**: leave the loop; `reason` says why.
+
+### Stopping a stage
+
+Only a safety or permission refusal stops a stage: a hook or gate that denies or asks, the merge gate, a permission denial.
+A harness usage hint is not a refusal: follow it, and the stage continues.
+
+When the loop waits for the owner (an answer, a permission, the approval label), run
+`scripts/run-state wait-start` before the wait and `scripts/run-state wait-end` after it. That
+time does not count against the wallclock.
+
+## Exit
+
+- **`done`**: the Closer merged, released the claim and removed the worktree. Release nothing.
+- **`stop`**, and every other end of the run after step 3, a script's exit included: when the
+  reason is `revise-cap`, first `scripts/rethink <slug> <issue>`. Then
+  `scripts/claim release <slug> <issue> --agent-id <agent> --reason "<reason>"`, the reason
+  being `next-step`'s or the failing script's stderr line, and `scripts/worktree cleanup`. A
+  release where this run holds no claim posts nothing.
+
+Report to the owner: the action, its reason, the round, and the last stage comment.

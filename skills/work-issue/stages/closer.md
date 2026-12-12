@@ -69,5 +69,6 @@ Any other line, and any line that does not hold, is named in the comment.
 | 5 | `failed` | A deferred criterion does not hold | Fix the PR body or the check, or ask the owner; the comment names each line. |
 | 6 | `ci-failed` | A check failed | Not resumable: the verdict routes to `revise`, a new Implementer round within the revise cap. |
 
-Exits 2, 4, 5 and 6 make no merge call. Until the merge, the claim and the worktree stay, so a
-resumed or revised run finds them.
+Exits 2, 4, 5 and 6 make no merge call. Until the merge, the closer keeps the claim and the
+worktree, so the run can run it again or go back to the Implementer. A run that stops releases
+both; a later run resumes through `scripts/claim resume-route`.
