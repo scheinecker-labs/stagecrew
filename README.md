@@ -8,7 +8,7 @@ Under construction. The build plan is issue #1.
 
 ## Commands (planned)
 
-- `/init-agents`: prepare a repository (writes `AGENTS.md`).
+- `/init-agents`: prepare a repository (writes `stagecrew.json` and `AGENTS.md`).
 - `/create-issue`: turn an idea into a specified issue.
 - `/work-issue`: run an issue through Validator, Implementer, Tester, Critic and Closer.
 - Release notes from merged work.

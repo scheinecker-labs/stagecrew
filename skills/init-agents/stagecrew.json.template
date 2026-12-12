@@ -1,0 +1,18 @@
+{
+  "branch_pattern": "{{branch_pattern}}",
+  "default_branch": "{{default_branch}}",
+  "pr_base": "{{pr_base}}",
+  "commit_format": "{{commit_format}}",
+  "syntax_check": "{{syntax_check}}",
+  "smoke_test": "{{smoke_test}}",
+  "commit_identity": {
+    "name": "{{commit_identity.name}}",
+    "email": "{{commit_identity.email}}"
+  },
+  "models": {
+    "validator": "{{models.validator}}",
+    "implementer": "{{models.implementer}}",
+    "tester": "{{models.tester}}",
+    "critic": "{{models.critic}}"
+  }
+}
