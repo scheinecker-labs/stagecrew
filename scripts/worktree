@@ -4,17 +4,19 @@
 # create: a worktree at <tmp_dir>/worktree-<issue> on <name>, cut from origin/<pr_base>, or from
 #   origin/<name> when that branch exists and carries only commits by commit_identity.email;
 #   prints {worktree_path, branch, base, reused} and records it in <tmp_dir>/worktree.json.
-# cleanup: removes the recorded worktree, and the local branch when create made it and it is
-#   merged; prints {worktree_path, removed, branch, branch_deleted}.
+# cleanup: removes the recorded worktree when it is clean, and the local branch when create made
+#   it and it is merged; prints {worktree_path, removed, branch, branch_deleted}.
 # Exit: 0 done; 2 refused (the remote branch has foreign commits, the local branch has commits the
 #   start point lacks, this run already has a worktree), the reason on stderr; 3 unavailable,
-#   one line on stderr only.
+#   one line on stderr only; 4 kept: the recorded worktree has staged, unstaged or untracked
+#   changes, so it, its record and its branch stay, its path on stderr.
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 remote=origin
 
 unavailable() { echo "worktree: unavailable: $1" >&2; exit 3; }
 refused() { echo "worktree: refused: $1" >&2; exit 2; }
+kept() { echo "worktree: kept: $1" >&2; exit 4; }
 for tool in git jq; do command -v "$tool" >/dev/null 2>&1 || unavailable "$tool not found"; done
 tmp_dir=${STAGECREW_TMP_DIR:-}
 [ -n "$tmp_dir" ] && [ -d "$tmp_dir" ] || unavailable "STAGECREW_TMP_DIR is not a directory: '$tmp_dir'"
@@ -30,7 +32,11 @@ if [ "${1:-}" = cleanup ] && [ "$#" -eq 1 ]; then
     || unavailable "unreadable record $record"
   removed=false deleted=false
   if git -C "$repo_path" worktree list --porcelain 2>/dev/null | grep -qxF "worktree $dir"; then
-    git -C "$repo_path" worktree remove --force "$dir" >/dev/null 2>&1 || unavailable "git worktree remove $dir failed"
+    if [ -d "$dir" ]; then
+      changes=$(git -C "$dir" status --porcelain 2>/dev/null) || unavailable "git status $dir failed"
+      [ -z "$changes" ] || kept "$dir has staged, unstaged or untracked changes"
+    fi
+    git -C "$repo_path" worktree remove "$dir" >/dev/null 2>&1 || unavailable "git worktree remove $dir failed"
     removed=true
   fi
   if [ "$created" = true ] && git -C "$repo_path" branch -d "$branch" >/dev/null 2>&1; then deleted=true; fi

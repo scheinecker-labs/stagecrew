@@ -72,6 +72,28 @@ git -C "$checkout" show-ref --verify --quiet refs/heads/operator-branch || fail 
 run "cleanup again" 0 in_run cleanup
 expect "cleanup again" .removed false
 
+dirty_branch=feature/dirty-13
+for change in staged unstaged untracked; do
+  run "create for a $change change" 0 in_run create "$checkout" 13 --branch "$dirty_branch"
+  path=$run_dir/worktree-13
+  case $change in
+    staged) echo work >"$path/new-file" && git -C "$path" add new-file ;;
+    unstaged) echo work >>"$path/stagecrew.json" ;;
+    untracked) echo work >"$path/new-file" ;;
+  esac
+  run "cleanup with a $change change" 4 in_run cleanup
+  [[ $err == *"$path"* ]] || fail "cleanup with a $change change: stderr does not name $path: $err"
+  [ -d "$path" ] && registered "$path" || fail "cleanup with a $change change: the worktree is gone"
+  [ -f "$run_dir/worktree.json" ] || fail "cleanup with a $change change: the record is gone"
+  git -C "$checkout" show-ref --verify --quiet "refs/heads/$dirty_branch" \
+    || fail "cleanup with a $change change: $dirty_branch is gone"
+  [ -d "$path" ] || continue
+  git -C "$path" reset --quiet --hard
+  git -C "$path" clean --quiet --force
+  run "cleanup once the $change change is gone" 0 in_run cleanup
+  expect "cleanup once the $change change is gone" .removed true
+done
+
 push_branch feature/foreign-9 "$foreign_email"
 run "foreign commits" 2 in_run create "$checkout" 9 --branch feature/foreign-9
 [[ $err == *"$foreign_email"* ]] || fail "foreign commits: stderr does not name the author: $err"

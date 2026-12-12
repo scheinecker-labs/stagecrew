@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Usage: scripts/render-brief --stage <stage> --run <run.json> --config <config.json> --out <dir>
-#          [--set <name>=<value>]... [--append-file <file>]...
+#          [--set <name>=<value>]... [--append-file <file>]... [--agents-md <AGENTS.md>]
 # Renders the stage's dispatch brief (loop.brief of skills/work-issue/config-fields.json) for the
 #   run that scripts/run-state keeps into <out>/<stage>-round-<round>.md; prints {path, model, effort}.
 #   The brief's first line declares its placeholders, "<!-- placeholders: <name>... -->", and is not
 #   rendered. A {{name}} is filled from, first hit wins: --set; issue, round, stage, plugin_dir, the
-#   stage's verdicts, model and effort (the run's stage entry; no effort is the unset effort); a dotted
+#   stage's verdicts, model and effort (the run's stage entry; no effort is the unset effort);
+#   review_rules, the "## Review rules" section of the --agents-md body (frontmatter skipped), from
+#   that heading to the next "## " heading or the end, empty without the file or the section; a dotted
 #   path into the standards of a scripts/config-check output; markers.<name> from that same field file.
 #   Strings go in as they are, anything else as compact JSON, and are not scanned again. Each
 #   --append-file follows verbatim after a "---" line.
@@ -17,11 +19,12 @@ set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 root=$(cd "$here/.." && pwd)
 fields=$root/skills/work-issue/config-fields.json
-usage="usage: render-brief --stage <stage> --run <run.json> --config <config.json> --out <dir> [--set <name>=<value>]... [--append-file <file>]..."
+usage="usage: render-brief --stage <stage> --run <run.json> --config <config.json> --out <dir> [--set <name>=<value>]... [--append-file <file>]... [--agents-md <AGENTS.md>]"
+review_heading='## Review rules'
 
 unavailable() { echo "render-brief: unavailable: $1" >&2; exit 3; }
 command -v jq >/dev/null 2>&1 || unavailable "jq not found"
-stage='' run='' config='' out='' sets='{}' appends=()
+stage='' run='' config='' out='' sets='{}' appends=() agents_md=''
 while [ "$#" -gt 0 ]; do
   [ "$#" -ge 2 ] || unavailable "$usage"
   case $1 in
@@ -33,6 +36,7 @@ while [ "$#" -gt 0 ]; do
       [[ $2 =~ ^[A-Za-z0-9_.]+= ]] || unavailable "--set needs <name>=<value>: $2"
       sets=$(jq -c --arg k "${2%%=*}" --arg v "${2#*=}" '. + {($k): $v}' <<<"$sets") ;;
     --append-file) [ -f "$2" ] && [ -r "$2" ] || unavailable "cannot read $2"; appends+=("$2") ;;
+    --agents-md) agents_md=$2 ;;
     *) unavailable "unknown argument: $1" ;;
   esac
   shift 2
@@ -45,11 +49,20 @@ jq -e --arg st "$stage" '(.stages[$st].model | type) == "string" and (.round | t
   || unavailable "the run does not dispatch $stage"
 brief=$(jq -r --arg st "$stage" '.loop.brief.dispatch | gsub("<stage>"; $st)' "$fields")
 [ -f "$root/$brief" ] && [ -r "$root/$brief" ] || unavailable "no brief for $stage: $brief"
+review_rules=''
+if [ -n "$agents_md" ] && [ -e "$agents_md" ]; then
+  review_rules=$(awk -v heading="$review_heading" '
+    FNR == 1 && $0 == "---" { front = 1; next }
+    front { if ($0 == "---") front = 0; next }
+    /^## / { inside = ($0 == heading) }
+    inside' "$agents_md" 2>/dev/null) || unavailable "cannot read $agents_md"
+fi
 
 result=$(jq -n -c --rawfile text "$root/$brief" --slurpfile run "$run" --slurpfile cfg "$config" \
-  --slurpfile schema "$fields" --argjson sets "$sets" --arg stage "$stage" --arg plugin_dir "$root" '
+  --slurpfile schema "$fields" --argjson sets "$sets" --arg stage "$stage" --arg plugin_dir "$root" \
+  --arg review_rules "$review_rules" '
   $run[0] as $r | $schema[0] as $s
-  | {issue: $r.issue, round: $r.round, stage: $stage, plugin_dir: $plugin_dir,
+  | {issue: $r.issue, round: $r.round, stage: $stage, plugin_dir: $plugin_dir, review_rules: $review_rules,
      verdicts: ($s.loop.verdicts[$stage] // {} | keys_unsorted | join(", ")),
      model: $r.stages[$stage].model, effort: ($r.stages[$stage].effort // $s.loop.unset_effort)} as $computed
   | def value($n): if $sets | has($n) then $sets[$n] elif $computed | has($n) then $computed[$n]

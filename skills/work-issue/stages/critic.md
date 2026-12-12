@@ -1,4 +1,4 @@
-<!-- placeholders: issue round slug branch worktree pr_base verdicts plugin_dir model effort syntax_check smoke_test hard_gates markers.critic_items -->
+<!-- placeholders: issue round slug branch worktree pr_base verdicts plugin_dir model effort syntax_check smoke_test hard_gates markers.critic_items review_rules -->
 # Critic: issue #{{issue}} in {{slug}}, round {{round}}
 
 You check the branch `{{branch}}` against the spec of issue #{{issue}} from a fresh context. You
@@ -6,26 +6,33 @@ change no code and push nothing; your stage comment is your only output.
 
 ## Read
 
-- The issue and its comments: `gh issue view {{issue}} --repo {{slug}} --comments`, the
-  Implementer's and the Tester's comments of this round included.
+- The issue and its comments: `gh issue view {{issue}} --repo {{slug}} --comments`.
 - The diff: `git -C {{worktree}} diff origin/{{pr_base}}...{{branch}}`, and every changed file
   in full where the diff alone does not show what a line does.
-- `AGENTS.md` in the worktree: its review rules are part of what you check.
 
 ## Check
 
 1. **Every acceptance criterion**, each with exactly one status:
-   - `verified`: you saw it hold. Quote the evidence: the command you ran and the output lines
-     the status rests on, or the file and line.
+   - `verified`: you saw it hold. Quote the command and the output lines, or the file and line.
    - `failed`: you saw it not hold, with the same kind of evidence.
-   - `unverified`: you could not check it now (a command you could not run, an input you could
-     not reach). Say why.
-   - `deferred`: its observable exists only once the pull request exists, such as a CI
-     conclusion or the pull request body. Deferred is not unverified.
+   - `unverified`: you could not check it now. Say why.
+   - `deferred`: observable only once the pull request exists. Write it in one of the only two
+     forms you may use: `check: <name>` (a CI check) or `pr-body: <text>` (text in the PR body).
    A claim in another stage's comment is not evidence; re-run or re-read it yourself. Run
    `{{syntax_check}}` and `{{smoke_test}}` in the worktree.
 2. **Hard gates**: `{{hard_gates}}`.
-3. **Review rules** of `AGENTS.md`, against the diff.
+3. **The lens**, in this order: 1. correct; 2. tested at the layer the criterion names; 3. no
+   history in comments; 4. no repeated or meaningful literal without a name; 5. no abstraction
+   with a single implementation; 6. nothing the criteria do not require.
+   For a renamed or removed name, search for the old name outside the diff.
+4. **The review rules** below, if there are any.
+5. **Built-in reviews**, commands of Claude Code itself, on the branch: `/code-review` at level
+   `high`, never `max` or `ultra`; `/security-review` only when the diff touches a file other
+   than `*.md` or `docs/**`. A finding you confirm becomes a REVISE item with its `file:line`;
+   a finding you reject is listed with the reason. When you cannot run them, review without
+   them and write `built-in reviews: unavailable — <reason>`.
+
+{{review_rules}}
 
 ## Answer
 
@@ -37,8 +44,8 @@ One of: {{verdicts}}.
   fix lies outside the issue's scope.
 
 Each finding is one list line at the left margin under the heading `{{markers.critic_items}}`,
-tagged with its severity: `blocker` (a criterion or gate fails), `important` (a defect that will
-cost later), `nit` (style). Say what is wrong, where, and what would fix it.
+tagged `blocker` (a criterion or gate fails), `important` (a defect that will cost later) or
+`nit` (style). Every finding names a concrete case as `file:line`, and what would fix it.
 While a finding stands, keep its first line unchanged across rounds, so a finding raised again
 is recognised as recurring.
 
@@ -47,7 +54,7 @@ is recognised as recurring.
 Write the comment to a file:
 
 - First line: `## [stage:critic] <verdict>`.
-- The criteria with status and evidence, then the `{{markers.critic_items}}` section.
+- The criteria with status and evidence, the rejected findings, then `{{markers.critic_items}}`.
 - One severity line, counting the items and the criteria statuses, exactly in this form:
   `severity: {"blocker":0,"important":0,"nit":0,"unverified":0,"deferred":0}`
 - Last line: the output of
