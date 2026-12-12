@@ -136,7 +136,7 @@ git -C "$repo" checkout --quiet --orphan other
 git -C "$repo" commit --quiet --allow-empty -m other
 run "no merge base" 3 "$smells" "$repo" "$first" other
 one_line "no merge base"
-[ "$err" = "${unavailable_prefix}no merge base: $first other" ] || fail "no merge base: stderr $err"
+[ "$err" = "${unavailable_prefix}no merge base of $first and other" ] || fail "no merge base: stderr $err"
 
 [ "$failures" -eq 0 ] && echo "diff-smells: all passed"
 exit $((failures > 0))

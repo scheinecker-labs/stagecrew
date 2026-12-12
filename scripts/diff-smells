@@ -25,7 +25,7 @@ for ref in "$base" "$head"; do
   git -C "$repo" rev-parse --verify --quiet "$ref^{commit}" >/dev/null || unavailable "unknown revision: $ref"
 done
 
-git -C "$repo" merge-base "$base" "$head" >/dev/null 2>&1 || unavailable "no merge base: $base $head"
+git -C "$repo" merge-base "$base" "$head" >/dev/null 2>&1 || unavailable "no merge base of $base and $head"
 
 # Tool stderr is discarded so that exit 3 prints exactly the one unavailable line.
 diff_failed="git diff $base...$head failed"
