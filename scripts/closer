@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Usage: scripts/closer <repo> <issue> <pr> --run <run.json> --config <config.json>
+# Waits for CI on the PR head, checks the run's deferred criteria, runs scripts/merge-gate,
+#   squash-merges, closes the issue, deletes the remote branch, runs deploy_command, releases the
+#   claim and runs scripts/worktree cleanup. Posts "## [stage:closer] <verdict>" ending with the
+#   scripts/audit-line line and prints {verdict, exit, cause, pr, head, notes}. STAGECREW_POLL_S
+#   sets the seconds between CI reads.
+# Exit: 0 merged; 2 CI pending at ci_poll_cap_min; 3 unavailable; 4 merge gate refused; 5 a deferred
+#   criterion does not hold; 6 CI failed.
+set -euo pipefail
+case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
+stage=closer
+poll_s=${STAGECREW_POLL_S:-30}
+workflows_dir=.github/workflows
+passing='["success", "neutral", "skipped"]'
+check_prefix='check: '
+body_prefix='pr-body: '
+close_keyword=Closes
+usage="usage: closer <repo> <issue> <pr> --run <run.json> --config <config.json>"
+posting=false head='' notes=()
+
+# Usage: verdict_of <exit>; prints the stage verdict for a closer exit code.
+verdict_of() { case $1 in 0) echo merged ;; 6) echo ci-failed ;; *) echo failed ;; esac; }
+
+# Usage: finish <exit> <cause>; posts the stage comment, prints the result and exits with <exit>.
+finish() {
+  local code=$1 cause=$2 verdict audit body
+  verdict=$(verdict_of "$code")
+  audit=$("$here/audit-line" "$stage" --model script --effort script --verdict "$verdict" 2>&1) \
+    || { echo "closer: unavailable: $audit" >&2; exit 3; }
+  body=$(jq -nr --arg h "## [stage:$stage] $verdict" --arg pr "$pr" --arg head "$head" --argjson code "$code" \
+    --arg cause "$cause" --arg audit "$audit" '$ARGS.positional as $notes
+    | [$h, "", "PR #\($pr)\(if $head == "" then "" else " at \($head)" end): exit \($code), \($cause).",
+       (if $notes == [] then empty else "", ($notes[] | "- \(.)") end), "", $audit] | join("\n")' \
+    --args "${notes[@]+"${notes[@]}"}")
+  gh issue comment "$issue" --repo "$slug" --body "$body" >/dev/null 2>&1 \
+    || { echo "closer: unavailable: comment not posted on issue $issue (exit $code: $cause)" >&2; exit 3; }
+  jq -nc --arg v "$verdict" --argjson code "$code" --arg c "$cause" --argjson pr "$pr" --arg head "$head" \
+    '{verdict: $v, exit: $code, cause: $c, pr: $pr, head: $head, notes: $ARGS.positional}' --args "${notes[@]+"${notes[@]}"}"
+  exit "$code"
+}
+
+unavailable() {
+  echo "closer: unavailable: $1" >&2
+  [ "$posting" = false ] || finish 3 "unavailable: $1"
+  exit 3
+}
+
+[ "$#" -eq 7 ] && [ "$4" = --run ] && [ "$6" = --config ] || unavailable "$usage"
+slug=$1 issue=$2 pr=$3 run=$5 config=$7
+[[ $slug =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || unavailable "not owner/repo: '$slug'"
+[[ $issue =~ ^[1-9][0-9]*$ ]] || unavailable "not an issue number: '$issue'"
+[[ $pr =~ ^[1-9][0-9]*$ ]] || unavailable "not a PR number: '$pr'"
+[[ $poll_s =~ ^[1-9][0-9]*$ ]] || unavailable "STAGECREW_POLL_S is not a positive integer: '$poll_s'"
+for tool in gh jq; do command -v "$tool" >/dev/null 2>&1 || unavailable "$tool not found"; done
+[ "$(jq -r .issue "$run" 2>/dev/null)" = "$issue" ] || unavailable "$run is not the run of issue $issue"
+deferred=$(jq -ce '.deferred | arrays' "$run" 2>/dev/null) || unavailable "no deferred list in $run"
+tmp_dir=$(cd "$(dirname "$run")" && pwd)
+cap_s=$(jq -er '.standards.ci_poll_cap_min | numbers | select(. > 0) | . * 60' "$config" 2>/dev/null) \
+  || unavailable "no ci_poll_cap_min in $config"
+email=$(jq -er '.standards.commit_identity.email | strings' "$config" 2>/dev/null) \
+  || unavailable "no commit_identity.email in $config"
+deploy=$(jq -er '.standards.deploy_command // "" | strings' "$config" 2>/dev/null) \
+  || unavailable "no deploy_command in $config"
+posting=true
+
+facts=$(gh api "repos/$slug/pulls/$pr" 2>/dev/null | jq -ce '
+  select((.head.sha | type) == "string" and (.head.ref | type) == "string")
+  | {state, head: .head.sha, ref: .head.ref, head_repo: (.head.repo.full_name // ""), title: (.title // ""), body: (.body // "")}' 2>/dev/null) \
+  || unavailable "cannot read PR $pr"
+head=$(jq -r .head <<<"$facts")
+[[ $head =~ ^[0-9a-f]{40}$ ]] || unavailable "not a head SHA: '$head'"
+[ "$(jq -r .state <<<"$facts")" = open ] || unavailable "PR $pr is not open"
+
+runs=''
+# Usage: read_runs; sets $runs to the [{name, status, conclusion}] of the check runs on the head.
+read_runs() {
+  runs=$(gh api --paginate "repos/$slug/commits/$head/check-runs" </dev/null 2>/dev/null \
+    | jq -cs '[.[].check_runs[] | {name, status, conclusion}]' 2>/dev/null) \
+    || unavailable "cannot read the check runs of $head"
+}
+
+if listing=$(gh api "repos/$slug/contents/$workflows_dir?ref=$head" 2>&1); then
+  has_ci=$(jq -r 'if type == "array" then any(.[]; .name | test("\\.ya?ml$")) else error end' <<<"$listing" 2>/dev/null) \
+    || unavailable "unreadable listing of $workflows_dir"
+elif [[ $listing == *"HTTP 404"* ]]; then
+  has_ci=false
+else
+  unavailable "cannot list $workflows_dir on $head"
+fi
+
+if [ "$has_ci" = true ]; then
+  waited=0
+  while :; do
+    read_runs
+    failed=$(jq -r --argjson ok "$passing" \
+      '[.[] | select(.status == "completed" and (.conclusion as $c | $ok | index($c) | not)) | "\(.name) (\(.conclusion))"] | join(", ")' <<<"$runs")
+    [ -z "$failed" ] || finish 6 "CI failed: $failed"
+    pending=$(jq -r 'if length == 0 then "no check run yet"
+      else [.[] | select(.status != "completed") | "\(.name) (\(.status))"] | join(", ") end' <<<"$runs")
+    [ -n "$pending" ] || break
+    [ $((waited + poll_s)) -le "$cap_s" ] || finish 2 "CI pending at the cap of $((cap_s / 60)) min: $pending"
+    sleep "$poll_s"
+    waited=$((waited + poll_s))
+  done
+  notes+=("CI: $(jq length <<<"$runs") check runs passed")
+else
+  notes+=("CI: none, no workflow in $workflows_dir")
+fi
+
+pr_body=$(jq -r .body <<<"$facts")
+unmet=()
+while IFS= read -r line; do
+  case $line in
+    "$check_prefix"*)
+      [ -n "$runs" ] || read_runs
+      jq -e --arg n "${line#"$check_prefix"}" 'any(.[]; .name == $n and .conclusion == "success")' <<<"$runs" >/dev/null \
+        || unmet+=("\"$line\": no successful check run of that name") ;;
+    "$body_prefix"*)
+      [[ $pr_body == *"${line#"$body_prefix"}"* ]] || unmet+=("\"$line\": the PR body lacks that text") ;;
+    *) unmet+=("\"$line\": neither $check_prefix<name> nor $body_prefix<text>") ;;
+  esac
+done < <(jq -r '.[]' <<<"$deferred")
+if [ "${#unmet[@]}" -gt 0 ]; then
+  notes+=("${unmet[@]}")
+  finish 5 "${#unmet[@]} deferred criteria do not hold"
+fi
+notes+=("deferred: $(jq length <<<"$deferred") criteria hold")
+
+gate_rc=0
+gate=$("$here/merge-gate" "$slug" "$pr" 2>&1) || gate_rc=$?
+case $gate_rc in
+  0) notes+=("merge gate: pass") ;;
+  2) finish 4 "merge gate refused: ${gate##*refused: }" ;;
+  *) unavailable "merge gate: ${gate##*$'\n'}" ;;
+esac
+
+gh pr merge "$pr" --repo "$slug" --squash --match-head-commit "$head" --author-email "$email" \
+  --subject "$(jq -r .title <<<"$facts") (#$pr)" --body "$close_keyword #$issue" >/dev/null 2>&1 \
+  || unavailable "the squash-merge of PR $pr failed"
+notes+=("squash-merged")
+
+broken=()
+# Usage: step <note> <command>...; runs a step after the merge and notes its outcome.
+step() {
+  local note=$1
+  shift
+  if "$@" >&2; then notes+=("$note: done"); else notes+=("$note: failed"); broken+=("$note"); fi
+}
+step "issue closed" gh issue close "$issue" --repo "$slug"
+head_repo=$(jq -r .head_repo <<<"$facts")
+# A fork's head branch is not in $slug; a branch the repository already deleted on merge is no failure.
+if [ "$head_repo" != "$slug" ]; then
+  notes+=("branch: not deleted, the head is in '$head_repo'")
+elif deleted=$(gh api -X DELETE "repos/$slug/git/refs/heads/$(jq -r .ref <<<"$facts")" 2>&1); then
+  notes+=("branch: deleted")
+elif [[ $deleted == *"HTTP 404"* || $deleted == *"HTTP 422"* ]]; then
+  notes+=("branch: already deleted")
+else
+  notes+=("branch: failed")
+  broken+=(branch)
+fi
+if [ -n "$deploy" ]; then step "deploy_command" bash -c "$deploy"; else notes+=("deploy_command: none"); fi
+release_claim() {
+  local id
+  id=$(STAGECREW_TMP_DIR=$tmp_dir "$here/claim-id") && "$here/claim" release "$slug" "$issue" --agent-id "$id" --reason "merged with PR #$pr"
+}
+step "claim released" release_claim
+step "worktree cleanup" env STAGECREW_TMP_DIR="$tmp_dir" "$here/worktree" cleanup
+[ "${#broken[@]}" -eq 0 ] || finish 3 "merged, but failed after the merge: $(IFS=,; echo "${broken[*]}")"
+finish 0 merged

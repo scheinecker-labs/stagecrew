@@ -13,7 +13,7 @@
       "implementer": { "PASS": "next", "STOP": "stop" },
       "tester": { "PASS": "next", "FAIL": "revise", "ERROR": "stop", "UNAVAILABLE": "fallback" },
       "critic": { "APPROVE": "next", "REVISE": "revise", "ESCALATE": "stop" },
-      "closer": { "merged": "done", "failed": "stop" }
+      "closer": { "merged": "done", "ci-failed": "revise", "failed": "stop" }
     }
   },
   "vocabularies": {
@@ -44,6 +44,8 @@
     { "name": "efforts.tester", "mandatory": false, "type": "effort", "default": null },
     { "name": "efforts.critic", "mandatory": false, "type": "effort", "default": null },
     { "name": "revise_cap", "mandatory": false, "type": "positive_integer", "default": 3 },
-    { "name": "wallclock_min", "mandatory": false, "type": "positive_integer", "default": 240 }
+    { "name": "wallclock_min", "mandatory": false, "type": "positive_integer", "default": 240 },
+    { "name": "ci_poll_cap_min", "mandatory": false, "type": "positive_integer", "default": 30 },
+    { "name": "co_authors", "mandatory": false, "type": "string_list", "default": [] }
   ]
 }

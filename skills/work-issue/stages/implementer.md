@@ -28,8 +28,8 @@ out `{{pr_base}}`, do not create another branch, and do not work in any other ch
 - Message in the `{{commit_format}}` format, ending with a line `Refs #{{issue}}`.
 - Author identity scoped to the one commit, never through `git config`:
   `git -c user.name="{{commit_identity.name}}" -c user.email="{{commit_identity.email}}" commit -m "..."`
-- No `Co-authored-by:` trailer and no bot footer in a commit, unless `AGENTS.md`
-  configures one.
+- No `Co-authored-by:` trailer and no bot footer in a commit, unless `co_authors` in
+  `stagecrew.json` lists one.
 - Before you commit, check the staged diff for credentials and tokens; a match means no commit.
 - Push: `git push -u origin {{branch}}`. If the push is refused, report it; do not force it.
 

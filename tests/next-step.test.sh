@@ -79,6 +79,11 @@ expect "happy path: scripted closer" '[.model, .effort, .brief]' '["script","scr
 run "happy path: record merged" 0 "$run_state" record closer merged
 step
 expect "happy path: done after merged" '[.action, .reason]' '["done","closer merged"]'
+approved=(validator:GO implementer:PASS tester:PASS critic:APPROVE)
+sequence closer-ci-failed "[\"dispatch\",\"implementer\",\"closer ci-failed\",2,$((revise_cap - 1))]" \
+  "${approved[@]}" closer:ci-failed
+expect "closer ci-failed: the implementer brief" .brief '"skills/work-issue/stages/implementer.md"'
+sequence closer-failed "[\"stop\",\"closer\",\"closer failed\",1,$revise_cap]" "${approved[@]}" closer:failed
 sequence one-revise "[\"dispatch\",\"implementer\",\"critic REVISE\",2,$((revise_cap - 1))]" validator:GO "${round_trip[@]}"
 sequence tester-fail "[\"dispatch\",\"implementer\",\"tester FAIL\",2,$((revise_cap - 1))]" \
   validator:GO implementer:PASS tester:FAIL

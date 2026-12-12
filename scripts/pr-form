@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Usage: scripts/pr-form <repo-path> <issue> --run <run.json>
+# Prints the PR body of the run: the implementer summaries, the closing line for the issue, the
+#   latest Tester verdict with its recorded detail, and one Co-authored-by line per co_authors entry
+#   of <repo-path>/stagecrew.json, none when that list is empty.
+# Exit: 0 printed; 3 unavailable (usage, jq missing, config-check failing, a co_authors entry not of
+#   the form "Name <email>", a run of another issue or without a Tester verdict), one line on stderr only.
+set -euo pipefail
+case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
+fields=$here/../skills/work-issue/config-fields.json
+close_keyword=Closes
+coauthor_key=Co-authored-by
+implementer_stage=implementer
+tester_stage=tester
+
+unavailable() { echo "pr-form: unavailable: $1" >&2; exit 3; }
+[ "$#" -eq 4 ] && [ "$3" = --run ] || unavailable "usage: pr-form <repo-path> <issue> --run <run.json>"
+repo=$1 issue=$2 run=$4
+[[ $issue =~ ^[1-9][0-9]*$ ]] || unavailable "not an issue number: '$issue'"
+command -v jq >/dev/null 2>&1 || unavailable "jq not found"
+config=$("$here/config-check" "$repo" 2>/dev/null) || unavailable "config-check failed on $repo"
+co_authors=$(jq -ce '.standards.co_authors | select(all(.[]; test("^[^<>]+ <[^<>@ ]+@[^<>@ ]+>$")))' <<<"$config") \
+  || unavailable "a co_authors entry is not of the form \"Name <email>\""
+marker=$(jq -er '.markers.implementer_summary' "$fields" 2>/dev/null) || unavailable "no markers.implementer_summary in $fields"
+[ "$(jq -r .issue "$run" 2>/dev/null)" = "$issue" ] || unavailable "$run is not the run of issue $issue"
+
+jq -er --arg marker "$marker" --arg impl "$implementer_stage" --arg tester "$tester_stage" --arg close "$close_keyword" \
+  --arg key "$coauthor_key" --argjson co "$co_authors" '
+  ([.history[] | select(.stage == $impl) | .round as $r | (.detail // "") | split("\n")
+    | map(sub("\r$"; "") | select(startswith($marker)) | ltrimstr($marker) | sub("^\\s+"; ""))
+    | "- Round \($r): \(first // "no summary recorded")"]) as $summaries
+  | ([.history[] | select(.stage == $tester)] | last) as $t
+  | if $t == null then error("no tester verdict") else . end
+  | ["## Summary", "",
+     (if $summaries == [] then "- No implementer round recorded." else $summaries[] end), "",
+     "\($close) #\(.issue)", "",
+     "## Test evidence", "",
+     "Tester verdict: \($t.verdict) (round \($t.round)).",
+     (if ($t.detail // "") == "" then empty else "", ($t.detail | sub("\\s+$"; "")) end),
+     (if $co == [] then empty else "", ($co[] | "\($key): \(.)") end)]
+  | join("\n")' "$run" 2>/dev/null || unavailable "no Tester verdict in $run"

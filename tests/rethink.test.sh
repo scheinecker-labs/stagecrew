@@ -86,7 +86,7 @@ expect "three rounds: raised once" .once '["The exit code 4 is undocumented.","A
 body=$(last_comment)
 want_body="## [rethink] revise cap reached
 
-Revise verdicts: 3 (tester 0, critic 3). Step back and rethink the approach; remove the label \`$label\` to release the issue.
+Revise verdicts: 3 (tester 0, critic 3, closer 0). Step back and rethink the approach; remove the label \`$label\` to release the issue.
 
 ### What was tried per round
 - Round 1: Added the parser.
@@ -124,7 +124,13 @@ fresh tester-fails "## [claim] loop-a" "$(implementer_ready "$summary_marker Add
   $'## [stage:tester] FAIL\n\n- tests/x.test.sh still fails.'
 run "cap reached through Tester failures" 0 "$rethink" "$repo" "$issue"
 expect "cap reached through Tester failures" '[.rounds, .recurring, .once]' '[2,[],[]]'
-[[ $(last_comment) == *"Revise verdicts: 2 (tester 2, critic 0)."* ]] || fail "Tester failures: comment is
+[[ $(last_comment) == *"Revise verdicts: 2 (tester 2, critic 0, closer 0)."* ]] || fail "Tester failures: comment is
+$(last_comment)"
+
+fresh closer-ci-failed "## [claim] loop-a" "$(implementer_ready "$summary_marker Added the parser.")" \
+  $'## [stage:closer] ci-failed\n\nPR #7: exit 6, CI failed: test (failure).'
+run "a closer ci-failed counts as a revise" 0 "$rethink" "$repo" "$issue"
+[[ $(last_comment) == *"Revise verdicts: 1 (tester 0, critic 0, closer 1)."* ]] || fail "closer ci-failed: comment is
 $(last_comment)"
 
 fresh no-revise "## [claim] loop-a" $'## [stage:implementer] ready for test\n\nAdded the parser.' $'## [stage:critic] APPROVE\n\n- Fine.'
