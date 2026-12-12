@@ -41,7 +41,10 @@ Ask `scripts/next-step "$STAGECREW_TMP_DIR/run.json"` and act on its `action`.
 1. Render its brief:
    `scripts/render-brief --stage <stage> --run "$STAGECREW_TMP_DIR/run.json" --config <config.json> --out "$STAGECREW_TMP_DIR/briefs" --set slug=<slug> --set branch=<branch> --set worktree=<worktree>`.
    From round 2 on, the Implementer's brief also gets `--append-file` with the comment whose
-   verdict sent the run back. The Critic's brief also gets `--agents-md <worktree>/AGENTS.md`.
+   verdict sent the run back. The Critic's brief also gets `--agents-md <worktree>/AGENTS.md`,
+   and `--append-file` with the output of `scripts/diff-smells <worktree> origin/<pr_base> HEAD`,
+   run right before; on its exit 3, with the line `diff-smells: unavailable — <its stderr line>`
+   instead, and the Critic reviews without the report.
 2. Dispatch the stage with the `model` and `effort` that `next-step` printed. Pass both to the
    Agent tool as its `model` and `effort` parameters, and the rendered brief at `path` as the
    prompt; an effort of `default` means no `effort` parameter. Never pick a model or an effort
