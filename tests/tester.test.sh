@@ -99,7 +99,7 @@ value_fixture() {
 tester_on() { run "$1" "$2" "$tester" "$work/$1/repo" --run "$work/$1/run.json" --config "$work/$1/config.json"; }
 comment() { jq -r '.comments | last | .body // ""' "$GH_STUB_DIR/issue.json"; }
 posts() { { cat "$GH_STUB_DIR/calls" 2>/dev/null || true; } | grep -c '^issue comment' || true; }
-smoke() { jq -c '.commands[] | select(.name == "smoke_test") | [.base_exit, .branch_exit]' <<<"$out"; }
+smoke() { jq -c '.layers[] | select(.name == "smoke") | [.base_exit, .branch_exit]' <<<"$out"; }
 classes=$(sed -n 's/^#   <class> from this list: //p' "$tester")
 seen_classes=()
 
@@ -128,30 +128,30 @@ recurrence() {
 
 fixture broken "$passing" "$failing"
 tester_on broken 1
-expect "broken: verdict and commands" '[.verdict, [.commands[].name]]' '["FAIL",["syntax_check","smoke_test"]]'
-expect "broken: smoke on base and branch" '.commands[1] | [.base_exit, .branch_exit != 0]' '[0,true]'
-expect "broken: seconds" '[.commands[].seconds | type]' '["number","number"]'
+expect "broken: verdict, commands and layers" '[.verdict, [.commands[].name], [.layers[].name]]' '["FAIL",["syntax_check"],["smoke"]]'
+expect "broken: smoke on base and branch" '.layers[0] | [.base_exit, .branch_exit != 0]' '[0,true]'
+expect "broken: seconds" '[.commands[].seconds, .layers[].seconds | type]' '["number","number"]'
 [ "$(comment | head -1)" = "## [stage:tester] FAIL" ] || fail "broken: header: $(comment | head -1)"
 [ "$(comment | tail -1)" = "$audit" ] || fail "broken: last line is not the audit line: $(comment | tail -1)"
 [[ $audit == "model: script, effort: script, stage: tester" ]] || fail "audit line does not name script: $audit"
 [ "$(git -C "$work/broken/repo" worktree list | wc -l)" -eq 1 ] || fail "broken: throwaway worktree left behind"
 recurrence broken
-expect "broken: finding" .findings '[{"verdict":"FAIL","class":"command-fails","command":"smoke_test"}]'
+expect "broken: finding" .findings '[{"verdict":"FAIL","class":"command-fails","command":"smoke"}]'
 
 fixture already "$failing" "$failing"
 tester_on already 0
 expect "already failing: verdict" .verdict '"PASS"'
 [ "$(smoke)" = "[1,1]" ] || fail "already failing: smoke exits are $(smoke), want [1,1]"
-comment | grep -qx 'Already failing on base, not a FAIL: smoke_test.' || fail "already failing: not recorded: $(comment)"
+comment | grep -qx 'Already failing on base, not a FAIL: smoke.' || fail "already failing: not recorded: $(comment)"
 [ "$(comment | head -1)" = "## [stage:tester] PASS" ] || fail "already failing: header: $(comment | head -1)"
 
 fixture clean "$passing" "$passing" ./check
 tester_on clean 0
-expect "clean: verdict and commands" '[.verdict, [.commands[].name]]' '["PASS",["syntax_check","linter","smoke_test"]]'
+expect "clean: verdict and commands" '[.verdict, [.commands[].name]]' '["PASS",["syntax_check","linter"]]'
 ! comment | grep -q 'Already failing' || fail "clean: records a base failure: $(comment)"
 recurrence clean
-expect "no test change: revert check skipped" '.revert_check | [.ran, .reason, .test_files, .exit]' \
-  '[false,"the branch changes no test file",[],null]'
+expect "no test change: revert check skipped" '[.revert_check.test_files, .revert_check.reverted, .layers[0].revert]' \
+  '[[],[],{"ran":false,"reason":"the branch changes no test file","exit":null}]'
 comment | grep -qx 'Revert check: skipped, the branch changes no test file.' || fail "no test change: skip not in the comment: $(comment)"
 
 fixture fixed "$failing" "$passing"
@@ -201,9 +201,9 @@ recurrence noexec
 value_fixture proves '[ "$(./value)" = 2 ]'
 tester_on proves 0
 expect "revert fails the new test: PASS" .verdict '"PASS"'
-expect "revert fails the new test: evidence" '.revert_check | [.ran, .reason, .test_files, .reverted, .exit != 0]' \
-  '[true,null,["tests/value.test.sh"],["value"],true]'
-comment | grep -q '^Revert check: ran; 1 changed file(s) reverted, 1 test file(s) kept; smoke_test exit 1 in ' \
+expect "revert fails the new test: evidence" '[(.revert_check | .test_files, .reverted, .unassigned), (.layers[0].revert | .ran, .reason, .exit != 0)]' \
+  '[["tests/value.test.sh"],["value"],["tests/value.test.sh"],true,null,true]'
+comment | grep -qx 'Revert check: 1 changed file(s) reverted, 1 test file(s) kept, 1 unassigned.' \
   || fail "revert fails the new test: not in the comment: $(comment)"
 recurrence proves
 [ "$(git -C "$work/proves/repo" worktree list | wc -l)" -eq 1 ] || fail "proves: revert worktree left behind"
@@ -211,8 +211,8 @@ jq -e 'has("test_globs") | not' "$work/proves/repo/stagecrew.json" >/dev/null ||
 
 value_fixture vacuous '[ -x ./value ]'
 tester_on vacuous 1
-expect "revert passes the new test: FAIL" '[.verdict, .revert_check.ran, .revert_check.exit]' '["FAIL",true,0]'
-expect "revert passes the new test: finding" .findings '[{"verdict":"FAIL","class":"tests-pass-without-change","command":"smoke_test"}]'
+expect "revert passes the new test: FAIL" '[.verdict, .layers[0].revert.ran, .layers[0].revert.exit]' '["FAIL",true,0]'
+expect "revert passes the new test: finding" .findings '[{"verdict":"FAIL","class":"tests-pass-without-change","command":"unassigned"}]'
 recurrence vacuous
 
 base_repo test-only "$run_tests"
@@ -220,12 +220,12 @@ on_branch test-only
 write test-only tests/more.test.sh '#!/usr/bin/env bash' 'exit 0'
 finish test-only
 tester_on test-only 0
-expect "test-only change: skipped" '.revert_check | [.ran, .reason, .test_files]' \
+expect "test-only change: skipped" '[.layers[0].revert.ran, .layers[0].revert.reason, .revert_check.test_files]' \
   '[false,"the branch changes no file other than tests",["tests/more.test.sh"]]'
 
 value_fixture red-branch 'exit 1'
 tester_on red-branch 1
-expect "failing branch: revert skipped" '.revert_check | [.ran, .reason]' '[false,"smoke_test fails on the branch"]'
+expect "failing branch: revert skipped" '.layers[0].revert | [.ran, .reason]' '[false,"smoke fails on the branch"]'
 
 base_repo derive "$passing"
 on_branch derive
@@ -248,7 +248,7 @@ write added added '#!/usr/bin/env bash' 'exit 0'
 write added tests/added.test.sh '#!/usr/bin/env bash' '[ -x ./added ]'
 finish added
 tester_on added 0
-expect "revert removes an added file" '[.verdict, .revert_check.ran, .revert_check.reverted, .revert_check.exit != 0]' \
+expect "revert removes an added file" '[.verdict, .layers[0].revert.ran, .revert_check.reverted, .layers[0].revert.exit != 0]' \
   '["PASS",true,["added"],true]'
 
 # The branch adds ./smoke itself, so the revert run cannot find it.
@@ -259,9 +259,9 @@ write unrunnable smoke '#!/usr/bin/env bash' "$run_tests"
 write unrunnable tests/more.test.sh '#!/usr/bin/env bash' 'exit 0'
 finish unrunnable
 tester_on unrunnable 0
-expect "revert run not found: skipped" '[.verdict, (.revert_check | .ran, .reason, .reverted, .exit)]' \
-  '["PASS",false,"the revert run of smoke_test ended in not-found, which proves nothing",["smoke"],127]'
-comment | grep -qx 'Revert check: skipped, the revert run of smoke_test ended in not-found, which proves nothing.' \
+expect "revert run not found: skipped" '[.verdict, (.layers[0].revert | .ran, .reason), .revert_check.reverted, .layers[0].revert.exit]' \
+  '["PASS",false,"the revert run of smoke ended in not-found, which proves nothing",["smoke"],127]'
+comment | grep -qF '| skipped, the revert run of smoke ended in not-found, which proves nothing |' \
   || fail "revert run not found: skip not in the comment: $(comment)"
 
 base_repo moved "$run_tests"
@@ -277,6 +277,135 @@ git -C "$work/moved/repo" checkout --quiet "feature/case-$issue"
 finish moved
 tester_on moved 0
 expect "revert to the merge base, not the tip of dev" '[.verdict, .revert_check.reverted]' '["PASS",["value"]]'
+
+# Usage: layered_repo <name> [<integration-style>]; base_repo whose ./runner <style> <dir> runs each
+# <dir>/*.sh and prints TAP lines (tap), a pytest summary (pytest) or nothing countable (none). The
+# unit layer runs tests/unit in TAP style, integration tests/integration in <integration-style>
+# (pytest by default). ./value prints 1; tests/unit holds one test, tests/integration two.
+layered_repo() {
+  base_repo "$1" "$passing"
+  jq --arg style "${2:-pytest}" '.test_layers = [{name: "unit", command: "./runner tap tests/unit/"},
+    {name: "integration", command: "./runner \($style) tests/integration"}]' "$work/$1/repo/stagecrew.json" >"$work/$1/layers.json"
+  mv -f "$work/$1/layers.json" "$work/$1/repo/stagecrew.json"
+  write "$1" runner '#!/usr/bin/env bash' 'n=0 passed=0 failed=0' \
+    'for t in "$2"/*.sh; do' \
+    '  n=$((n + 1))' \
+    '  if bash "$t"; then passed=$((passed + 1)) result="ok $n"; else failed=$((failed + 1)) result="not ok $n"; fi' \
+    '  if [ "$1" = tap ]; then echo "$result"; fi' \
+    'done' \
+    'if [ "$1" = pytest ]; then echo "==== $passed passed, $failed failed in 0.01s ===="; fi' \
+    '[ "$failed" -eq 0 ]'
+  write "$1" value '#!/usr/bin/env bash' 'echo 1'
+  for path in tests/unit/one.sh tests/integration/one.sh tests/integration/two.sh; do write "$1" "$path" 'exit 0'; done
+}
+layer() { jq -c --arg n "$1" ".layers[] | select(.name == \$n) | $2" <<<"$out"; }
+
+layered_repo layers
+on_branch layers
+write layers value '#!/usr/bin/env bash' 'echo 2'
+write layers tests/unit/value.sh '[ "$(./value)" = 2 ]'
+finish layers
+tester_on layers 0
+expect "layers: names in order" '[.layers[].name]' '["unit","integration"]'
+[ "$(posts)" -eq 1 ] || fail "layers: $(posts) comments posted, want 1"
+[ "$(comment | grep -c '^## \[stage:tester\]')" -eq 1 ] || fail "layers: not exactly one verdict line: $(comment)"
+expect "layers: counts" '[.layers[] | [.base_count, .branch_count]]' '[[1,2],[2,2]]'
+expect "layers: smoke_test not run" '[.commands[].name]' '["syntax_check"]'
+expect "layers: assigned by the command's directory" .revert_check.assigned '{"unit":["tests/unit/value.sh"]}'
+[ "$(layer unit '.revert | [.ran, .exit]')" = "[true,1]" ] || fail "layers: unit revert: $(layer unit .revert)"
+[ "$(layer integration .revert.ran)" = false ] || fail "layers: integration revert ran: $(layer integration .revert)"
+comment | grep -qxF '| `unit` | pass | pass | 1 | 2 | exit 1 | '"$(layer unit .seconds)"' |' || fail "layers: unit row: $(comment)"
+recurrence layers
+
+layered_repo removed
+on_branch removed
+rm -f "$work/removed/repo/tests/integration/two.sh"
+finish removed
+tester_on removed 1
+expect "deleted test: finding" .findings '[{"verdict":"FAIL","class":"tests-removed","command":"integration"}]'
+expect "deleted test: counts" '[.layers[] | [.base_count, .branch_count]]' '[[1,1],[2,1]]'
+comment | grep -qxF 'FAIL `integration`: 2 tests on base, 1 on the branch (-1).' || fail "deleted test: finding line: $(comment)"
+recurrence removed
+
+layered_repo uncounted none
+on_branch uncounted
+write uncounted value '#!/usr/bin/env bash' 'echo 2'
+finish uncounted
+tester_on uncounted 0
+expect "unknown count: null" '[.layers[].branch_count]' '[1,null]'
+comment | grep -qF '| `integration` | pass | pass | unknown | unknown |' || fail "unknown count: cell: $(comment)"
+
+# The branch's runner drops the duration that the pytest rule needs: a known base count against an
+# unknown branch count is no tests-removed.
+layered_repo uncounted-branch
+on_branch uncounted-branch
+sed -i 's/ in 0.01s / /' "$work/uncounted-branch/repo/runner"
+finish uncounted-branch
+tester_on uncounted-branch 0
+expect "unknown branch count: counts" '[.layers[] | select(.name == "integration") | [.base_count, .branch_count]]' '[[2,null]]'
+expect "unknown branch count: no finding" .findings '[]'
+
+layered_repo vacuous-layer
+on_branch vacuous-layer
+write vacuous-layer value '#!/usr/bin/env bash' 'echo 2'
+write vacuous-layer tests/integration/value.sh '[ -x ./value ]'
+finish vacuous-layer
+tester_on vacuous-layer 1
+expect "layer passes reverted: finding" .findings '[{"verdict":"FAIL","class":"tests-pass-without-change","command":"integration"}]'
+expect "layer passes reverted: unit not run" '[.layers[].revert.ran]' '[false,true]'
+jq -e 'has("test_globs") | not' "$work/vacuous-layer/repo/stagecrew.json" >/dev/null || fail "vacuous-layer: declares test_globs"
+jq -e '.standards | has("test_globs") | not' "$work/vacuous-layer/config.json" >/dev/null || fail "vacuous-layer: config has test_globs"
+recurrence vacuous-layer
+
+layered_repo unnamed
+on_branch unnamed
+write unnamed value '#!/usr/bin/env bash' 'echo 2'
+write unnamed tests/unit/one.sh '[ "$(./value)" = 2 ]'
+write unnamed tests/value.test.sh 'exit 0'
+finish unnamed
+tester_on unnamed 0
+expect "unassigned file: no vacuous finding" '[.findings[] | select(.class == "tests-pass-without-change")]' '[]'
+expect "unassigned file: every layer ran" '[.revert_check.unassigned, [.layers[].revert | [.ran, .exit]]]' \
+  '[["tests/value.test.sh"],[[true,1],[true,0]]]'
+
+# One layer per count rule, each printing a canned runner output; the last matching line counts,
+# and tests/run's rule decides over the TAP line in the same output.
+base_repo formats "$passing"
+write formats out/run.txt 'tests: 9 passed, 0 failed' 'ok 1' 'tests: 3 passed, 1 failed'
+write formats out/jest.txt 'Tests:       1 failed, 2 passed, 3 total'
+write formats out/vitest.txt '      Tests  4 passed (4)'
+write formats out/pytest.txt '===== 5 passed, 2 failed in 0.12s ====='
+write formats out/go.txt '=== RUN   TestA' '--- PASS: TestA (0.00s)' '    --- FAIL: TestB/sub (0.00s)' '--- FAIL: TestB (0.00s)'
+write formats out/tap.txt '1..3' 'ok 1' 'not ok 2' 'ok 3 - last'
+jq '.test_layers = ([("run", "jest", "vitest", "pytest", "go", "tap") | {name: ., command: "cat out/\(.).txt"}])' \
+  "$work/formats/repo/stagecrew.json" >"$work/formats/layers.json"
+mv -f "$work/formats/layers.json" "$work/formats/repo/stagecrew.json"
+on_branch formats
+finish formats
+tester_on formats 0
+expect "count rules" '[.layers[] | [.base_count, .branch_count]]' '[[4,4],[3,3],[4,4],[7,7],[3,3],[3,3]]'
+
+# The same fixture with the implicit smoke layer and with it declared: outputs equal but for seconds.
+for name in implicit explicit; do
+  base_repo "$name" "$run_tests"
+  if [ "$name" = explicit ]; then
+    jq '.test_layers = [{name: "smoke", command: .smoke_test}]' "$work/$name/repo/stagecrew.json" >"$work/$name/layers.json"
+    mv -f "$work/$name/layers.json" "$work/$name/repo/stagecrew.json"
+  fi
+  write "$name" value '#!/usr/bin/env bash' 'echo 1'
+  on_branch "$name"
+  write "$name" value '#!/usr/bin/env bash' 'echo 2'
+  write "$name" tests/value.test.sh '#!/usr/bin/env bash' '[ "$(./value)" = 2 ]'
+  finish "$name"
+  tester_on "$name" 0
+  printf '%s\n' "$out" | jq -c 'walk(if type == "object" then del(.seconds) else . end)' >"$work/$name/out.json"
+done
+jq -e '.layers[0].name == "smoke" and .layers[0].revert.ran' "$work/implicit/out.json" >/dev/null \
+  || fail "implicit layer: not a ran smoke layer: $(cat "$work/implicit/out.json")"
+cmp -s "$work/implicit/out.json" "$work/explicit/out.json" \
+  || fail "implicit and declared smoke layer differ: $(cat "$work/implicit/out.json") vs $(cat "$work/explicit/out.json")"
+
+grep -qF '`tests-removed`' "$root/skills/work-issue/stages/tester.md" || fail "the fallback brief does not name tests-removed"
 
 for class in $classes; do
   [[ " ${seen_classes[*]} " == *" $class "* ]] || fail "recurrence class $class not seen in any comment"
@@ -298,9 +427,12 @@ run "no pr_base ref" 3 "$tester" "$work/no-base/repo" --run "$work/no-base/run.j
 [ -z "$out" ] || fail "no pr_base ref: stdout: $out"
 [ "$(posts)" -eq 0 ] || fail "no pr_base ref: posted"
 
-jq '.standards.smoke_test = ""' "$work/no-base/config.json" >"$work/no-base/empty.json"
-run "empty smoke_test" 3 "$tester" "$work/no-base/repo" --run "$work/no-base/run.json" --config "$work/no-base/empty.json"
-[[ $err == *"empty command: smoke_test"* ]] || fail "empty smoke_test: stderr: $err"
+jq '.standards.test_layers[0].command = ""' "$work/no-base/config.json" >"$work/no-base/empty.json"
+run "empty layer command" 3 "$tester" "$work/no-base/repo" --run "$work/no-base/run.json" --config "$work/no-base/empty.json"
+[[ $err == *"empty command: smoke"* ]] || fail "empty layer command: stderr: $err"
+jq 'del(.standards.test_layers)' "$work/no-base/config.json" >"$work/no-base/no-layers.json"
+run "no test_layers" 3 "$tester" "$work/no-base/repo" --run "$work/no-base/run.json" --config "$work/no-base/no-layers.json"
+[[ $err == *"no test_layers"* ]] || fail "no test_layers: stderr: $err"
 
 rm -f "$GH_STUB_DIR/issue.json"
 tester_on no-base 3

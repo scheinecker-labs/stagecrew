@@ -1,25 +1,34 @@
 #!/usr/bin/env bash
 # Usage: scripts/tester <repo-path> --run <run.json> --config <config.json>
-# Runs syntax_check, linter (when set) and smoke_test of a scripts/config-check output on the branch
-#   checked out at <repo-path> and on pr_base (origin/<pr_base>, else <pr_base>) in a throwaway
-#   worktree, then the revert check; posts "## [stage:tester] <verdict>" on the run's issue, ending
-#   with the scripts/audit-line line, and prints {verdict, commands: [{name, base_exit, branch_exit,
-#   seconds}], revert_check: {ran, reason, test_files, reverted, exit, seconds}, findings: [{verdict,
-#   class, command}]}; a command's seconds cover both runs. ERROR: a branch run was not found or not
-#   executable (126, 127) or hit the timeout, STAGECREW_TESTER_TIMEOUT_S seconds per run, a run killed
-#   after the grace period included. FAIL: a command passes on base and fails on the branch, or
-#   smoke_test passes in the revert check. PASS otherwise; a command already failing on base is
+# Runs syntax_check, linter (when set) and then each of test_layers, in list order, of a
+#   scripts/config-check output on the branch checked out at <repo-path> and on pr_base
+#   (origin/<pr_base>, else <pr_base>) in a throwaway worktree, then the revert check; posts one
+#   "## [stage:tester] <verdict>" on the run's issue, ending with the scripts/audit-line line, and
+#   prints {verdict, commands: [{name, base_exit, branch_exit, seconds}], layers: [{name, base_exit,
+#   branch_exit, base_count, branch_count, seconds, revert: {ran, reason, exit}}], revert_check:
+#   {test_files, reverted, assigned: {<layer>: [paths]}, unassigned: [paths]}, findings: [{verdict,
+#   class, command}]}; seconds cover the base and the branch run; a layer finding names the layer.
+# Count: the tests a layer run executed, from its stdout and stderr, by the first of count_rules
+#   with a matching line: "sum" adds the numbers before "passed" and "failed" on the last matching
+#   line, "lines" counts the matching lines. No match: null, reported as unknown, not a FAIL.
+# ERROR: a branch run was not found or not executable (126, 127) or hit the timeout,
+#   STAGECREW_TESTER_TIMEOUT_S seconds per run, a run killed after the grace period included.
+#   FAIL: a command or layer passes on base and fails on the branch; a layer's branch count is below
+#   its known base count; the revert check fails. PASS otherwise; a run already failing on base is
 #   recorded. ERROR outranks FAIL.
 # Revert check: of the files the branch changes since its merge base, a test file lies under a tests/
-#   or test/ directory or is named *.test.*, *_test.* or test_*.*; the others are reverted in a
-#   throwaway worktree and smoke_test must fail there. Skipped, with the reason, when the branch
-#   changes no test file or no other file, or smoke_test fails on the branch, or the revert run ends
-#   in a timeout or is not found or not executable, which proves nothing.
+#   or test/ directory or is named *.test.*, *_test.* or test_*.*. A test file is assigned to each
+#   layer whose command has a word, less a leading ./ and a trailing /, equal to its path or a
+#   parent directory, else unassigned. The other files are reverted in one throwaway worktree, where
+#   each layer with an assigned file runs, every layer when a file is unassigned. FAIL: a layer with
+#   an assigned file passes there; files are unassigned and no layer run there fails. Skipped, with
+#   the reason: wholly when the branch changes no test file or no other file; for a layer that fails
+#   on the branch or whose revert run ends in a timeout or is not found or not executable.
 # Recurrence: each FAIL or ERROR line of the comment is followed by "recurrence: tester/<class>",
-#   <class> from this list: command-fails tests-pass-without-change timeout not-executable not-found
+#   <class> from this list: command-fails tests-removed tests-pass-without-change timeout not-executable not-found
 # Exit: 0 PASS; 1 FAIL; 2 ERROR; 3 unavailable (usage, a tool missing, an unreadable input, no
-#   pr_base or merge base, an empty syntax_check or smoke_test, the comment not posted), one line on
-#   stderr only.
+#   pr_base or merge base, an empty syntax_check or layer command, the comment not posted), one line
+#   on stderr only.
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 stage=tester
@@ -41,10 +50,13 @@ git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1 || unavailable "n
 repo=$(git -C "$repo" rev-parse --show-toplevel)
 issue=$(jq -er '.issue | numbers' "$run" 2>/dev/null) || unavailable "no issue in $run"
 commands=$(jq -ce '.standards | select(type == "object")
-  | [{name: "syntax_check", cmd: .syntax_check}, {name: "linter", cmd: (.linter // "")},
-     {name: "smoke_test", cmd: .smoke_test}] | map(select(.name != "linter" or .cmd != ""))' "$config" 2>/dev/null) \
+  | [{name: "syntax_check", cmd: .syntax_check}, {name: "linter", cmd: (.linter // "")}]
+  | map(select(.name != "linter" or .cmd != ""))' "$config" 2>/dev/null) \
   || unavailable "no standards in $config"
-empty=$(jq -r '[.[] | select((.cmd | type) != "string" or .cmd == "") | .name] | join(", ")' <<<"$commands")
+layers=$(jq -ce '.standards.test_layers | arrays | select(length > 0) | map({name, cmd: .command})' "$config" 2>/dev/null) \
+  || unavailable "no test_layers in $config"
+empty=$(jq -rn --argjson c "$commands" --argjson l "$layers" \
+  '[$c[], $l[] | select((.cmd | type) != "string" or .cmd == "") | .name] | join(", ")')
 [ -z "$empty" ] || unavailable "empty command: $empty"
 base_name=$(jq -er '.standards.pr_base | strings | select(. != "")' "$config") || unavailable "no pr_base in $config"
 base_sha=$(git -C "$repo" rev-parse --verify --quiet "$remote/$base_name^{commit}" \
@@ -53,10 +65,17 @@ branch_sha=$(git -C "$repo" rev-parse HEAD)
 merge_base=$(git -C "$repo" merge-base "$base_sha" "$branch_sha" 2>/dev/null) || unavailable "no merge base of $base_name and HEAD"
 test_dirs=(tests test)
 test_names=('*.test.*' '*_test.*' 'test_*.*')
-smoke_name=smoke_test
 fails_class=command-fails
+removed_class=tests-removed
 vacuous_class=tests-pass-without-change
+unassigned_name=unassigned
 invocation_classes="{\"$timeout_exit\": \"timeout\", \"$not_executable_exit\": \"not-executable\", \"$not_found_exit\": \"not-found\"}"
+# In order: this repository's tests/run, jest and vitest, pytest, go test -v, TAP.
+count_rules='[{"line": "^tests: [0-9]+ passed, [0-9]+ failed$", "count": "sum"},
+  {"line": "^\\s*Tests:?\\s", "count": "sum"},
+  {"line": "^=+ .*[0-9]+ (passed|failed).* in [0-9.]+s", "count": "sum"},
+  {"line": "^\\s*--- (PASS|FAIL):", "count": "lines"},
+  {"line": "^(not )?ok [0-9]+", "count": "lines"}]'
 
 work=$(mktemp -d)
 cleanup() {
@@ -68,16 +87,32 @@ cleanup() {
 trap cleanup EXIT
 git -C "$repo" worktree add --detach "$work/base" "$base_sha" >/dev/null 2>&1 || unavailable "cannot check out $base_name"
 
-# Usage: run_in <dir> <command>; prints "<exit> <seconds>" of the command run in <dir>. The
-# redirections cover the subshell so that bash's "Killed" job message is not printed either.
+# Usage: run_in <dir> <command> <log>; prints "<exit> <seconds>" of the command run in <dir>, its
+# output in <log>. The redirections cover the subshell so that bash's "Killed" job message stays
+# out of stderr too.
 run_in() {
   local start=$SECONDS rc=0 seconds
-  (cd "$1" && timeout --kill-after="$kill_after_s" "$timeout_s" bash -c "$2") </dev/null >/dev/null 2>&1 || rc=$?
+  (cd "$1" && timeout --kill-after="$kill_after_s" "$timeout_s" bash -c "$2") </dev/null >"$3" 2>&1 || rc=$?
   seconds=$((SECONDS - start))
   # A command that ignores TERM is killed after the grace period: timeout then exits 128+9, and
   # that run hit the timeout all the same.
   if [ "$rc" -eq "$killed_exit" ] && [ "$seconds" -ge "$timeout_s" ]; then rc=$timeout_exit; fi
   echo "$rc $seconds"
+}
+
+# Usage: both <command>; runs it on base and on the branch, setting base_exit, branch_exit, seconds.
+both() {
+  read -r base_exit base_s < <(run_in "$work/base" "$1" "$work/base.log")
+  read -r branch_exit branch_s < <(run_in "$repo" "$1" "$work/branch.log")
+  seconds=$((base_s + branch_s))
+}
+
+count() {
+  jq -Rs --argjson rules "$count_rules" '
+    def passed_failed: [match("([0-9]+) (passed|failed)"; "g").captures[0].string | tonumber] | add // 0;
+    split("\n") as $lines
+    | first(($rules[] | . as $r | [$lines[] | select(test($r.line))] | select(length > 0)
+        | if $r.count == "sum" then last | passed_failed else length end), null)' "$1"
 }
 
 is_test_file() {
@@ -89,24 +124,34 @@ is_test_file() {
 
 results='[]'
 for ((i = 0; i < $(jq length <<<"$commands"); i++)); do
-  name=$(jq -r ".[$i].name" <<<"$commands") cmd=$(jq -r ".[$i].cmd" <<<"$commands")
-  read -r base_exit base_s < <(run_in "$work/base" "$cmd")
-  read -r branch_exit branch_s < <(run_in "$repo" "$cmd")
-  results=$(jq -c --arg n "$name" --argjson b "$base_exit" --argjson h "$branch_exit" --argjson s $((base_s + branch_s)) \
-    '. + [{name: $n, base_exit: $b, branch_exit: $h, seconds: $s}]' <<<"$results")
+  both "$(jq -r ".[$i].cmd" <<<"$commands")"
+  results=$(jq -c --arg n "$(jq -r ".[$i].name" <<<"$commands")" --argjson b "$base_exit" --argjson h "$branch_exit" \
+    --argjson s "$seconds" '. + [{name: $n, base_exit: $b, branch_exit: $h, seconds: $s}]' <<<"$results")
+done
+layer_results='[]'
+for ((i = 0; i < $(jq length <<<"$layers"); i++)); do
+  both "$(jq -r ".[$i].cmd" <<<"$layers")"
+  layer_results=$(jq -c --arg n "$(jq -r ".[$i].name" <<<"$layers")" --argjson b "$base_exit" --argjson h "$branch_exit" \
+    --argjson bc "$(count "$work/base.log")" --argjson hc "$(count "$work/branch.log")" --argjson s "$seconds" \
+    '. + [{name: $n, base_exit: $b, branch_exit: $h, base_count: $bc, branch_count: $hc, seconds: $s}]' <<<"$layer_results")
 done
 
 test_files=() other_files=()
 while IFS= read -r -d '' path; do
   if is_test_file "$path"; then test_files+=("$path"); else other_files+=("$path"); fi
 done < <(git -C "$repo" diff -z --name-only --no-renames "$merge_base" "$branch_sha")
-smoke_cmd=$(jq -r --arg n "$smoke_name" '.[] | select(.name == $n) | .cmd' <<<"$commands")
-smoke_exit=$(jq --arg n "$smoke_name" '.[] | select(.name == $n) | .branch_exit' <<<"$results")
-revert_reason='' revert_exit=null revert_s=0
-if [ "${#test_files[@]}" -eq 0 ]; then revert_reason="the branch changes no test file"
-elif [ "${#other_files[@]}" -eq 0 ]; then revert_reason="the branch changes no file other than tests"
-elif [ "$smoke_exit" -ne 0 ]; then revert_reason="$smoke_name fails on the branch"
-else
+assignment=$(jq -nc --argjson layers "$layers" '$ARGS.positional as $files
+  | def named_by($words): split("/") as $p | any(range(1; ($p | length) + 1) | $p[:.] | join("/"); IN($words[]));
+  [$layers[] | [.cmd | splits("\\s+") | sub("^\\./"; "") | sub("/$"; "")] as $words
+   | {key: .name, value: [$files[] | select(named_by($words))]} | select(.value != [])] | from_entries
+  | {assigned: ., unassigned: [. as $a | $files[] | select(IN($a[][]) | not)]}' \
+  --args "${test_files[@]+"${test_files[@]}"}")
+whole_reason='' reverted='[]'
+if [ "${#test_files[@]}" -eq 0 ]; then whole_reason="the branch changes no test file"
+elif [ "${#other_files[@]}" -eq 0 ]; then whole_reason="the branch changes no file other than tests"
+fi
+
+revert_worktree() {
   git -C "$repo" worktree add --detach "$work/revert" "$branch_sha" >/dev/null 2>&1 || unavailable "cannot check out the branch to revert"
   for path in "${other_files[@]}"; do
     if git -C "$repo" cat-file -e "$merge_base:$path" 2>/dev/null; then
@@ -115,42 +160,63 @@ else
       rm -f "$work/revert/$path"
     fi
   done
-  read -r revert_exit revert_s < <(run_in "$work/revert" "$smoke_cmd")
-  unproving=$(jq -r --arg e "$revert_exit" '.[$e] // empty' <<<"$invocation_classes")
-  if [ -n "$unproving" ]; then
-    revert_reason="the revert run of $smoke_name ended in $unproving, which proves nothing"
-  fi
-fi
-revert=$(jq -nc --arg reason "$revert_reason" --argjson exit "$revert_exit" --argjson s "$revert_s" \
-  --argjson n "${#test_files[@]}" '$ARGS.positional as $p
-  | {ran: ($reason == ""), reason: (if $reason == "" then null else $reason end), test_files: $p[:$n],
-     reverted: (if $exit != null then $p[$n:] else [] end), exit: $exit, seconds: $s}' \
-  --args "${test_files[@]+"${test_files[@]}"}" "${other_files[@]+"${other_files[@]}"}")
+  reverted=$(jq -nc '$ARGS.positional' --args "${other_files[@]}")
+}
 
-result=$(jq -c --argjson invocation "$invocation_classes" --argjson revert "$revert" --arg fails "$fails_class" \
-  --arg vacuous "$vacuous_class" --arg smoke "$smoke_name" '
-  [(.[] | $invocation[.branch_exit | tostring] as $class
-     | if $class then {verdict: "ERROR", class: $class, command: .name}
-       elif .base_exit == 0 and .branch_exit != 0 then {verdict: "FAIL", class: $fails, command: .name} else empty end),
-   (if $revert.exit == 0 then {verdict: "FAIL", class: $vacuous, command: $smoke} else empty end)] as $findings
+for ((i = 0; i < $(jq length <<<"$layers"); i++)); do
+  name=$(jq -r ".[$i].name" <<<"$layers") reason=$whole_reason revert_exit=null
+  if [ -n "$reason" ]; then :
+  elif ! jq -e --arg n "$name" '.unassigned != [] or (.assigned | has($n))' <<<"$assignment" >/dev/null; then
+    reason="no changed test file is assigned to $name"
+  elif [ "$(jq ".[$i].branch_exit" <<<"$layer_results")" -ne 0 ]; then reason="$name fails on the branch"
+  else
+    [ -d "$work/revert" ] || revert_worktree
+    read -r revert_exit _ < <(run_in "$work/revert" "$(jq -r ".[$i].cmd" <<<"$layers")" /dev/null)
+    unproving=$(jq -r --arg e "$revert_exit" '.[$e] // empty' <<<"$invocation_classes")
+    [ -z "$unproving" ] || reason="the revert run of $name ended in $unproving, which proves nothing"
+  fi
+  layer_results=$(jq -c --argjson i "$i" --arg reason "$reason" --argjson exit "$revert_exit" \
+    '.[$i].revert = {ran: ($reason == ""), reason: (if $reason == "" then null else $reason end), exit: $exit}' <<<"$layer_results")
+done
+revert_check=$(jq -c --argjson reverted "$reverted" '$ARGS.positional as $t
+  | {test_files: $t, reverted: $reverted, assigned, unassigned}' --args "${test_files[@]+"${test_files[@]}"}" <<<"$assignment")
+
+result=$(jq -nc --argjson commands "$results" --argjson layers "$layer_results" --argjson rc "$revert_check" \
+  --argjson invocation "$invocation_classes" --arg fails "$fails_class" --arg removed "$removed_class" \
+  --arg vacuous "$vacuous_class" --arg unassigned "$unassigned_name" '
+  ($layers | map(select(.revert.ran))) as $reran
+  | [(($commands + $layers)[] | $invocation[.branch_exit | tostring] as $class
+      | if $class then {verdict: "ERROR", class: $class, command: .name}
+        elif .base_exit == 0 and .branch_exit != 0 then {verdict: "FAIL", class: $fails, command: .name} else empty end),
+     ($layers[] | select(.base_count != null and .branch_count != null and .branch_count < .base_count)
+      | {verdict: "FAIL", class: $removed, command: .name}),
+     ($reran[] | .name as $n | select(.revert.exit == 0 and ($rc.assigned | has($n))) | {verdict: "FAIL", class: $vacuous, command: $n}),
+     (if $rc.unassigned != [] and $reran != [] and all($reran[]; .revert.exit == 0)
+      then {verdict: "FAIL", class: $vacuous, command: $unassigned} else empty end)] as $findings
   | {verdict: (if any($findings[]; .verdict == "ERROR") then "ERROR" elif $findings != [] then "FAIL" else "PASS" end),
-     commands: ., revert_check: $revert, findings: $findings}' <<<"$results")
+     commands: $commands, layers: $layers, revert_check: $rc, findings: $findings}')
 verdict=$(jq -r .verdict <<<"$result")
 audit=$("$here/audit-line" "$stage" --model script --effort script 2>&1) || unavailable "$audit"
 body=$(jq -r --arg header "## [stage:$stage] $verdict" --arg base "$base_name" --arg bsha "$base_sha" \
   --arg hsha "$branch_sha" --arg audit "$audit" --argjson timeout "$timeout_s" --arg vacuous "$vacuous_class" \
-  --arg smoke "$smoke_name" --argjson to "$timeout_exit" --argjson nx "$not_executable_exit" --argjson nf "$not_found_exit" '
+  --arg removed "$removed_class" --arg unassigned "$unassigned_name" --arg whole "$whole_reason" \
+  --argjson to "$timeout_exit" --argjson nx "$not_executable_exit" --argjson nf "$not_found_exit" '
   def side($e): if $e == 0 then "pass" elif $e == $to then "timeout after \($timeout) s"
     elif $e == $nx then "not executable" elif $e == $nf then "not found" else "exit \($e)" end;
-  ([.commands[] | select(.base_exit != 0) | .name]) as $already | .revert_check as $r
-  | (.commands | map({key: .name, value: .}) | from_entries) as $by_name
+  ([(.commands + .layers)[] | select(.base_exit != 0) | .name]) as $already | .revert_check as $r
+  | ((.commands + .layers) | map({key: .name, value: .}) | from_entries) as $by_name
   | [$header, "", "Base: `\($base)` at \($bsha); branch at \($hsha).", "",
      "| command | base | branch | seconds |", "|---|---|---|---|",
      (.commands[] | "| `\(.name)` | \(side(.base_exit)) | \(side(.branch_exit)) | \(.seconds) |"), "",
+     "| layer | base | branch | base count | branch count | revert | seconds |", "|---|---|---|---|---|---|---|",
+     (.layers[] | "| `\(.name)` | \(side(.base_exit)) | \(side(.branch_exit)) | \(.base_count // "unknown") | \(.branch_count // "unknown") | \(if .revert.ran then side(.revert.exit) else "skipped, \(.revert.reason)" end) | \(.seconds) |"), "",
      (if $already == [] then empty else "Already failing on base, not a FAIL: \($already | join(", ")).", "" end),
-     (if $r.ran then "Revert check: ran; \($r.reverted | length) changed file(s) reverted, \($r.test_files | length) test file(s) kept; \($smoke) \(side($r.exit)) in \($r.seconds) s."
-      else "Revert check: skipped, \($r.reason)." end), "",
-     (.findings[] | (if .class == $vacuous then "\(.verdict) `\(.command)`: passes with the changes other than tests reverted."
+     (if $whole != "" then "Revert check: skipped, \($whole)."
+      else "Revert check: \($r.reverted | length) changed file(s) reverted, \($r.test_files | length) test file(s) kept, \($r.unassigned | length) unassigned." end), "",
+     (.findings[] | (if .class == $vacuous and .command == $unassigned then "\(.verdict) `\(.command)`: \($r.unassigned | join(", ")) named by no layer; every layer run passes with the changes other than tests reverted."
+        elif .class == $vacuous then "\(.verdict) `\(.command)`: passes with the changes other than tests reverted."
+        elif .class == $removed then $by_name[.command] as $c
+          | "\(.verdict) `\(.command)`: \($c.base_count) tests on base, \($c.branch_count) on the branch (\($c.branch_count - $c.base_count))."
         else $by_name[.command] as $c | "\(.verdict) `\(.command)`: \(side($c.base_exit)) on base, \(side($c.branch_exit)) on the branch." end),
         "recurrence: tester/\(.class)"),
      (if .findings == [] then empty else "" end),
