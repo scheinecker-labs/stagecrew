@@ -104,6 +104,8 @@ says "critic: built-in review" "$critic" \
 for f in "$critic" "$root/skills/work-issue/stages/critic.md"; do
   ! grep -qF 'security-review' "$f" || fail "critic: mentions security-review: $(grep -nF 'security-review' "$f")"
 done
+says "critic: head-sha line" "$critic" 'One line `head-sha: <40-hex sha>`, the head of `feature/parser-5` you reviewed' \
+  '`git -C /tmp/example-worktree rev-parse feature/parser-5`'
 says "critic: deferred forms" "$critic" 'one of the only two forms you may use: `check: <name>`' '`pr-body: <text>`'
 says "critic: appended report" "$critic" \
   'The block appended after this brief is the `diff-smells` report of the added lines, or its unavailable line:' \

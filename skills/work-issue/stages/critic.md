@@ -58,6 +58,8 @@ Write the comment to a file:
 - The criteria with status and evidence, the rejected findings, then `{{markers.critic_items}}`.
 - One severity line, counting the items and the criteria statuses, exactly in this form:
   `severity: {"blocker":0,"important":0,"nit":0,"unverified":0,"deferred":0}`
+- One line `head-sha: <40-hex sha>`, the head of `{{branch}}` you reviewed, from
+  `git -C {{worktree}} rev-parse {{branch}}`. The merge gate takes your APPROVE for that head only.
 - Last line: the output of
   `{{plugin_dir}}/scripts/audit-line critic --model {{model}} --effort {{effort}} --verdict <verdict>`.
 - Name files by their path in the repository. No local path, machine, user or host name.
