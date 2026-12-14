@@ -5,8 +5,9 @@
 #   actor with a permitted role. Loop path: the PR body has a line "Closes #<n>" (the first counts),
 #   and the latest comment on issue <n> whose first line starts with "## [stage:critic] " has the
 #   first line "## [stage:critic] APPROVE", was posted after the last push and by an author with a
-#   permitted role. The last push is the newest check suite's creation, else the head's committer
-#   date. Prints one JSON object; a pass names its path.
+#   permitted role. Known limit: <n> may be another issue, still approved that way after the push.
+#   The last push is the newest check suite's creation, else the head's committer date. Prints one
+#   JSON object; a pass names its path.
 # Exit: 0 pass; 2 refused on both paths, the label path's reason in .reason and the loop path's in
 #   .loop_reason, on stderr as one line "label: <reason>; loop: <reason>"; 3 unavailable (usage, the
 #   PR read, or a read of the label path once the label is present), one line on stderr. A failed
