@@ -52,7 +52,6 @@ complete='{
   "commit_format": "conventional",
   "syntax_check": "make lint",
   "smoke_test": "make test",
-  "commit_identity": {"name": "Example Author", "email": "12345+example@users.noreply.github.com"},
   "models": {"validator": "haiku", "implementer": "opus", "tester": "sonnet", "critic": "fable"},
   "efforts": {"critic": "max"},
   "deploy_command": "make deploy"
@@ -62,11 +61,11 @@ run "this repository" 0 "$check_script" "$root"
 expect "this repository: stages" .stages \
   '{"validator":{"model":"sonnet","effort":"medium"},"implementer":{"model":"opus","effort":"high"},"tester":{"model":"sonnet","effort":"medium"},"critic":{"model":"opus","effort":"high"}}'
 expect "this repository: nothing missing" '[.missing, .invalid]' '[[],[]]'
-expect "this repository: identity" .standards.commit_identity.email '"269312923+domek-at@users.noreply.github.com"'
 expect "this repository: implicit smoke layer" .standards.test_layers '[{"name":"smoke","command":"tests/run"}]'
 
 dir=$(fixture complete .)
 run "complete" 0 "$check_script" "$dir"
+expect "complete: no identity in the standards" '.standards | has("commit_identity")' false
 expect "complete: stages" .stages \
   '{"validator":{"model":"haiku","effort":null},"implementer":{"model":"opus","effort":null},"tester":{"model":"sonnet","effort":null},"critic":{"model":"fable","effort":"max"}}'
 expect "complete: set optional field" .standards.deploy_command '"make deploy"'
@@ -107,6 +106,12 @@ dir=$(fixture two-missing 'del(.pr_base, .models.tester)')
 run "two mandatory fields missing" 2 "$check_script" "$dir"
 expect "two missing: both named" .missing '["pr_base","models.tester"]'
 expect "two missing: no standards" '[.standards, .stages, .invalid]' '[null,null,[]]'
+
+dir=$(fixture leftover-identity '.commit_identity = {"name": "Example Author", "email": "1+example@users.noreply.github.com"}')
+run "leftover commit_identity" 2 "$check_script" "$dir"
+expect "leftover commit_identity: names the field" '[.invalid[].field, .missing, .standards]' '["commit_identity",[],null]'
+expect "leftover commit_identity: says to remove it" \
+  '.invalid[0].problem | test("^remove the field") and test("person running the loop")' true
 
 dir=$(fixture invalid-values '.models.critic = "gpt" | .efforts.critic = "extreme" | .revise_cap = 0 | .hard_gates = "one gate"')
 run "invalid values" 2 "$check_script" "$dir"

@@ -19,8 +19,8 @@ allowed models are in `skills/work-issue/config-fields.json`.
    answer to the file; when it has `test_layers`, leave the file as it is. Either way, skip
    step 3 and the writing in step 5, and go on with the `config-check` run in step 5.
 3. Propose a value for every `{{<field>}}` of `stagecrew.json.template` from what step 1 found;
-   the user confirms or edits each. `commit_identity` is a personal or GitHub noreply address,
-   never a shared one. Add an optional field only when the user names a value for it.
+   the user confirms or edits each. No field names a person: a loop commits and merges as
+   whoever runs it. Add an optional field only when the user names a value for it.
 4. Ask one question about the test layers. Show what step 1 found per layer: unit, integration
    and smoke, each with its command or `none found`. If no integration layer was found, the
    question carries a proposal. Propose a concrete integration command for the detected stack,

@@ -27,8 +27,6 @@
     { "name": "commit_format", "mandatory": true, "type": "string" },
     { "name": "syntax_check", "mandatory": true, "type": "string" },
     { "name": "smoke_test", "mandatory": true, "type": "string" },
-    { "name": "commit_identity.name", "mandatory": true, "type": "string" },
-    { "name": "commit_identity.email", "mandatory": true, "type": "string" },
     { "name": "models.validator", "mandatory": true, "type": "model" },
     { "name": "models.implementer", "mandatory": true, "type": "model" },
     { "name": "models.tester", "mandatory": true, "type": "model" },

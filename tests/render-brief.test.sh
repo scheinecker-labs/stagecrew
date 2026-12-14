@@ -64,8 +64,11 @@ done
 grep -q 'A loop never amends its own spec' "$root/skills/work-issue/stages/validator.md" \
   || fail "validator: does not state that a loop never amends its own spec"
 impl=$work/out/implementer-round-1.md
-grep -qF "user.email=\"$(jq -r .commit_identity.email "$root/stagecrew.json")\"" "$impl" \
-  || fail "implementer: commit identity not filled from the config"
+# AC: the implementer brief sets no commit identity of its own.
+for key in user.email= user.name=; do
+  ! grep -qF "$key" "$impl" || fail "implementer: the brief sets $key: $(grep -nF "$key" "$impl")"
+done
+[ -f "$impl" ] || fail "implementer: no rendered brief to check"
 grep -qF "$(jq -r .markers.implementer_summary "$fields") <one sentence" "$impl" \
   || fail "implementer: no summary marker line"
 grep -qF "$(jq -r .markers.critic_items "$fields")" "$work/out/critic-round-1.md" || fail "critic: no items marker"
@@ -182,9 +185,9 @@ fixture_brief "malformed placeholder" 2 '<!-- placeholders: -->\n{{ issue }}\n' 
 fixture_brief "no placeholder line" 2 '#{{issue}}\n' "first line"
 [ ! -e "$work/out-fixture" ] || fail "a placeholder error wrote output"
 fixture_brief "dotted names and computed values" 0 \
-  '<!-- placeholders: commit_identity markers.critic_items stage plugin_dir issue -->\n{{commit_identity}}|{{markers.critic_items}}|{{stage}}|{{plugin_dir}}|{{issue}}\n'
+  '<!-- placeholders: models markers.critic_items stage plugin_dir issue -->\n{{models}}|{{markers.critic_items}}|{{stage}}|{{plugin_dir}}|{{issue}}\n'
 [ "$(cat "$work/out-fixture/critic-round-2.md")" = \
-  "$(jq -c .commit_identity "$root/stagecrew.json")|$(jq -r .markers.critic_items "$fields")|critic|$fixture|$issue" ] \
+  "$(jq -c .models "$root/stagecrew.json")|$(jq -r .markers.critic_items "$fields")|critic|$fixture|$issue" ] \
   || fail "dotted names and computed values: $(cat "$work/out-fixture/critic-round-2.md")"
 fixture_brief "filled values are not scanned again" 0 '<!-- placeholders: slug -->\n{{slug}}\n'
 run "a --set value that names a placeholder" 0 "$fixture/scripts/render-brief" --stage critic --run "$work/repo/run.json" \

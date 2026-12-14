@@ -5,10 +5,6 @@
   "commit_format": "{{commit_format}}",
   "syntax_check": "{{syntax_check}}",
   "smoke_test": "{{smoke_test}}",
-  "commit_identity": {
-    "name": "{{commit_identity.name}}",
-    "email": "{{commit_identity.email}}"
-  },
   "models": {
     "validator": "{{models.validator}}",
     "implementer": "{{models.implementer}}",

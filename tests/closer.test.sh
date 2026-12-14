@@ -21,8 +21,8 @@ ref=feature/example-$issue
 agent=loop-0000abcd
 label=$(jq -r .labels.merge_approved "$root/skills/work-issue/config-fields.json")
 "$root/scripts/config-check" "$root" >"$work/config.json"
-email=$(jq -r .standards.commit_identity.email "$work/config.json")
 merge_call='^pr merge|^api .*/merge( |$)'
+merge_refusal='GraphQL: example refusal'
 max_doc_bytes=5120
 
 fail() { echo "not ok: $*"; failures=$((failures + 1)); }
@@ -108,8 +108,10 @@ fresh merged "check: test" "pr-body: Closes #$issue"
 close merged 0
 expect "merged" '[.verdict, .exit, .pr, .head]' "[\"merged\",0,$pr,\"$head\"]"
 called "merged: workflows read on the head" "^api repos/$repo/contents/.github/workflows\\?ref=$head\$"
-calls | grep -qxF "pr merge $pr --repo $repo --squash --match-head-commit $head --author-email $email --subject feat: example (#$pr) --body Closes #$issue" \
-  || fail "merged: no squash-merge with the commit identity in: $(calls)"
+calls | grep -qxF "pr merge $pr --repo $repo --squash --match-head-commit $head --subject feat: example (#$pr) --body Closes #$issue" \
+  || fail "merged: no squash-merge in: $(calls)"
+# AC: the merge call carries no --author-email.
+not_called "merged: no author email" "--author-email"
 called "merged: issue closed" "^issue close $issue --repo $repo\$"
 called "merged: remote branch deleted" "^api -X DELETE repos/$repo/git/refs/heads/$ref\$"
 expect "merged: branch note" '.notes | index("branch: deleted") != null' true
@@ -241,6 +243,17 @@ close merge-fails 3
 says "merge fails" "squash-merge of PR $pr failed"
 not_called "merge fails: no issue close" "^issue close"
 commented merge-fails failed
+
+# AC: a refused merge exits 3 with a reason that ends with gh's last stderr line.
+for stderr in "$merge_refusal" "warning: an earlier line"$'\n'"$merge_refusal"; do
+  fresh merge-refused
+  printf '%s\n' "$stderr" >"$GH_STUB_DIR/merge-fails"
+  close "merge refused" 3
+  [[ $(jq -r .cause <<<"$out" 2>/dev/null) == *"failed: $merge_refusal" ]] \
+    || fail "merge refused: cause does not end with the last stderr line: $out"
+  ! grep -qF "earlier line" <<<"$out" || fail "merge refused: cause holds more than the last line: $out"
+  rm -rf "$work/merge-refused"
+done
 
 jq --arg f "$work/deployed" '.standards.deploy_command = "printf done >\"\($f)\""' "$work/config.json" >"$work/deploy.json"
 fresh deploy

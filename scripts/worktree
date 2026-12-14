@@ -2,18 +2,21 @@
 # Usage: STAGECREW_TMP_DIR=<tmp_dir> scripts/worktree create <repo-path> <issue> --branch <name>
 #        STAGECREW_TMP_DIR=<tmp_dir> scripts/worktree cleanup
 # create: a worktree at <tmp_dir>/worktree-<issue> on <name>, cut from origin/<pr_base>, or from
-#   origin/<name> when that branch exists and carries only commits by commit_identity.email;
-#   prints {worktree_path, branch, base, reused} and records it in <tmp_dir>/worktree.json.
+#   origin/<name> when that branch exists and carries only commits by the checkout's git
+#   user.email; prints {worktree_path, branch, base, reused} and records it in
+#   <tmp_dir>/worktree.json.
 # cleanup: removes the recorded worktree when it is clean, and the local branch when create made
 #   it and it is merged; prints {worktree_path, removed, branch, branch_deleted}.
-# Exit: 0 done; 2 refused (the remote branch has foreign commits, the local branch has commits the
-#   start point lacks, this run already has a worktree), the reason on stderr; 3 unavailable,
-#   one line on stderr only; 4 kept: the recorded worktree contains submodules, has staged,
-#   unstaged or untracked changes or commits its removal would lose (see unsaved), or git refused
-#   to remove it; it, its record and its branch stay, its path and the reason on stderr.
+# Exit: 0 done; 2 refused (the checkout's git user.email or user.name is empty, the remote branch
+#   has foreign commits, the local branch has commits the start point lacks, this run already has
+#   a worktree), the reason on stderr; 3 unavailable, one line on stderr only; 4 kept: the
+#   recorded worktree contains submodules, has staged, unstaged or untracked changes or commits its
+#   removal would lose (see unsaved), or git refused to remove it; it, its record and its branch
+#   stay, its path and the reason on stderr.
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 remote=origin
+identity_keys='user.email user.name'
 
 unavailable() { echo "worktree: unavailable: $1" >&2; exit 3; }
 refused() { echo "worktree: refused: $1" >&2; exit 2; }
@@ -72,9 +75,14 @@ repo_path=$2 issue=$3 branch=$5
 git check-ref-format --branch "$branch" >/dev/null 2>&1 || unavailable "not a branch name: '$branch'"
 repo_path=$(cd "$repo_path" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null) || unavailable "not a git checkout: $2"
 [ ! -e "$record" ] || refused "this run already created the worktree in $record"
+# A loop commits as the person running it, so that identity must exist before any work starts.
+for key in $identity_keys; do
+  value=$(git -C "$repo_path" config "$key") || value=''
+  [ -n "$value" ] || refused "git config $key is empty in $repo_path; set the identity of the person running the loop"
+done
+own_email=$(git -C "$repo_path" config user.email)
 config=$("$here/config-check" "$repo_path" 2>/dev/null) || unavailable "config-check failed on $repo_path"
 base=$(jq -r .standards.pr_base <<<"$config")
-own_email=$(jq -r .standards.commit_identity.email <<<"$config")
 dir=$tmp_dir/worktree-$issue
 [ ! -e "$dir" ] || refused "$dir already exists"
 

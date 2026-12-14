@@ -7,7 +7,8 @@
 # `api [--paginate] <endpoint>` serves <dir>/api/<endpoint>.json, the query string dropped, then
 # replaces it with <endpoint>.next.json when that exists; `api` with any method fails as HTTP <code>
 # when <endpoint>.<code> exists (4xx, 5xx); `api -X <method>` other than GET, `pr merge` and
-# `issue close` otherwise only log, and `pr merge` fails when <dir>/merge-fails exists.
+# `issue close` otherwise only log, and `pr merge` fails when <dir>/merge-fails exists, with that
+# file's content on stderr, or a fixed line when it is empty.
 # Every call is logged as one line in <dir>/calls.
 # Exit: 0 served; 1 unsupported command or missing fixture, named on stderr.
 set -euo pipefail
@@ -67,6 +68,7 @@ case "${1:-} ${2:-}" in
     cat "$dir/pr-view.json"
     ;;
   "pr merge")
+    if [ -s "$dir/merge-fails" ]; then cat "$dir/merge-fails" >&2; exit 1; fi
     [ ! -f "$dir/merge-fails" ] || { echo "stub gh: merge failed" >&2; exit 1; }
     ;;
   "issue close") ;;

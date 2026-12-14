@@ -34,11 +34,12 @@ APPROVE; the parent runs it and records its verdict. No model is dispatched for 
 
    `<config.json>` is the `scripts/config-check` output the run started from. The closer never
    searches for a PR. In this order it waits for CI on the head, checks the deferred criteria,
-   runs `scripts/merge-gate`, squash-merges with `commit_identity.email` as the author, closes the
-   issue, deletes the remote branch (skipped for a head in a fork; a branch already deleted is no
-   failure), runs `deploy_command` when it is set, releases the claim and
-   runs `scripts/worktree cleanup`. It posts `## [stage:closer] <verdict>`, which names the exit and
-   its cause and ends with the audit line, and prints `{verdict, exit, cause, pr, head, notes}`.
+   runs `scripts/merge-gate`, squash-merges as the `gh` account with no author email, so GitHub
+   uses that account's own commit email, closes the issue, deletes the remote branch (skipped for
+   a head in a fork; a branch already deleted is no failure), runs `deploy_command` when it is
+   set, releases the claim and runs `scripts/worktree cleanup`. It posts
+   `## [stage:closer] <verdict>`, which names the exit and its cause and ends with the audit line,
+   and prints `{verdict, exit, cause, pr, head, notes}`.
 
 3. Record the verdict: `scripts/run-state record closer <verdict>`, then ask `scripts/next-step`.
 
@@ -64,7 +65,7 @@ Any other line, and any line that does not hold, is named in the comment.
 |---|---|---|---|
 | 0 | `merged` | Merged and cleaned up | The loop is done. |
 | 2 | `failed` | A check still in progress at the cap | Resumable: the PR stays open; run the closer again later. |
-| 3 | `failed` | Unavailable: bad input, a failed read, the merge call failed, or a step after the merge failed | Read the cause; when the merge happened, finish the failed steps by hand. |
+| 3 | `failed` | Unavailable: bad input, a failed read, the merge call failed (the cause ends with gh's last stderr line), or a step after the merge failed | Read the cause; when the merge happened, finish the failed steps by hand. |
 | 4 | `failed` | The merge gate refused on both paths | The owner adds the approval label after the last push, or a new Critic APPROVE names the PR head, then the closer runs again. |
 | 5 | `failed` | A deferred criterion does not hold | Fix the PR body or the check, or ask the owner; the comment names each line. |
 | 6 | `ci-failed` | A check failed | Not resumable: the verdict routes to `revise`, a new Implementer round within the revise cap. |
