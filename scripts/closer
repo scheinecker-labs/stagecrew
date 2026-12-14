@@ -58,8 +58,6 @@ deferred=$(jq -ce '.deferred | arrays' "$run" 2>/dev/null) || unavailable "no de
 tmp_dir=$(cd "$(dirname "$run")" && pwd)
 cap_s=$(jq -er '.standards.ci_poll_cap_min | numbers | select(. > 0) | . * 60' "$config" 2>/dev/null) \
   || unavailable "no ci_poll_cap_min in $config"
-email=$(jq -er '.standards.commit_identity.email | strings' "$config" 2>/dev/null) \
-  || unavailable "no commit_identity.email in $config"
 deploy=$(jq -er '.standards.deploy_command // "" | strings' "$config" 2>/dev/null) \
   || unavailable "no deploy_command in $config"
 posting=true
@@ -135,9 +133,10 @@ case $gate_rc in
   *) unavailable "merge gate: ${gate##*$'\n'}" ;;
 esac
 
-gh pr merge "$pr" --repo "$slug" --squash --match-head-commit "$head" --author-email "$email" \
-  --subject "$(jq -r .title <<<"$facts") (#$pr)" --body "$close_keyword #$issue" >/dev/null 2>&1 \
-  || unavailable "the squash-merge of PR $pr failed"
+# No author email: GitHub takes the merging account's own commit email. Only stderr is kept.
+merge_err=$(gh pr merge "$pr" --repo "$slug" --squash --match-head-commit "$head" \
+  --subject "$(jq -r .title <<<"$facts") (#$pr)" --body "$close_keyword #$issue" 2>&1 >/dev/null) \
+  || unavailable "the squash-merge of PR $pr failed${merge_err:+: ${merge_err##*$'\n'}}"
 notes+=("squash-merged")
 
 broken=()

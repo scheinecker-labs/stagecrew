@@ -11,9 +11,6 @@ work-issue:
   deploy_command: ""
   linter: ""
   docs_command: ""
-  commit_identity:
-    name: "Dominik Scheinecker"
-    email: "269312923+domek-at@users.noreply.github.com"
   models:
     validator: sonnet
     implementer: opus

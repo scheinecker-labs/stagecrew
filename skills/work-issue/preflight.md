@@ -17,7 +17,7 @@ claim, a stop releases nothing.
 | Exit | Reaction |
 |---|---|
 | 0 | Keep the output as `<config.json>`; continue. |
-| 2 | Stop. List every entry of `missing` and `invalid` to the owner; `stagecrew.json` needs them. |
+| 2 | Stop. List every entry of `missing` and `invalid` to the owner; each names a field of `stagecrew.json` to add, fix or remove. |
 | 3 | Stop. No readable `stagecrew.json`, or `jq` is missing. |
 
 ## `scripts/claim-id`
@@ -48,7 +48,7 @@ claim, a stop releases nothing.
 | Exit | Reaction |
 |---|---|
 | 0 | `worktree_path` is `<worktree>`; with `reused` true the branch already exists on the remote and the run continues on it. |
-| 2 | Stop. The remote branch carries a foreign commit, the local branch has commits the start point lacks, or this run already made a worktree. Do not delete or force anything; name the reason to the owner. |
+| 2 | Stop. The checkout's `git config user.email` or `user.name` is empty (the reason names the key; the person running the loop sets it, the loop never does), the remote branch carries a commit not authored by the checkout's `user.email`, the local branch has commits the start point lacks, or this run already made a worktree. Do not delete or force anything; name the reason to the owner. |
 | 3 | Stop. |
 
 ## `scripts/run-state init <issue> --config <config.json>`

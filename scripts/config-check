@@ -4,7 +4,8 @@
 #   non-empty list of {name, command}: name matches layer_name and is unique, command is a non-empty
 #   string; each violation is its own invalid entry. standards.test_layers is never null: without
 #   the field it is one layer named default_layer running smoke_test. Each of command_fields is a
-#   non-empty string.
+#   non-empty string. A retired_field still present is invalid: a loop commits and merges as the
+#   person running it.
 # Exit: 0 complete; 2 STOP, every missing and every invalid field listed; 3 unavailable (usage, no
 #   stagecrew.json, jq missing), one line on stderr only.
 set -euo pipefail
@@ -12,6 +13,8 @@ config_name=stagecrew.json
 layer_name='^[a-z][a-z0-9_-]*$'
 default_layer=smoke
 command_fields='syntax_check smoke_test'
+retired_field=commit_identity
+retired_problem='remove the field: the identity comes from the person running the loop'
 unavailable() { echo "config-check: unavailable: $1" >&2; exit 3; }
 [ "$#" -eq 1 ] || unavailable "usage: config-check <repo-path>"
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
@@ -31,7 +34,7 @@ fi
 
 result=$(jq -n --argjson docs "$documents" --arg parse_error "$parse_error" --arg file "$config_name" \
   --slurpfile schema "$fields" --arg layer_name "$layer_name" --arg default_layer "$default_layer" \
-  --arg command_fields "$command_fields" '
+  --arg command_fields "$command_fields" --arg retired "$retired_field" --arg retired_problem "$retired_problem" '
   $schema[0] as $s
   | ($command_fields | split(" ")) as $commands
   | ($docs[0] | if type == "object" then . else {} end) as $cfg
@@ -57,7 +60,8 @@ result=$(jq -n --argjson docs "$documents" --arg parse_error "$parse_error" --ar
     [ $s.fields[] | . as $f | {f: $f, v: (try ($cfg | getpath($f.name | split("."))) catch null)} ] as $entries
   | (if $parse_error != "" then [] else [ $entries[] | select(.f.mandatory and .v == null) | .f.name ] end) as $missing
   | [ (if $parse_error != "" then {field: $file, problem: $parse_error} else empty end),
-      ($entries[] | select(.v != null) | . as $e | .v | (problems($e.f.type) + command_problems($e.f.name))[] | {field: $e.f.name, problem: .}) ] as $invalid
+      ($entries[] | select(.v != null) | . as $e | .v | (problems($e.f.type) + command_problems($e.f.name))[] | {field: $e.f.name, problem: .}),
+      (if $cfg | has($retired) then {field: $retired, problem: $retired_problem} else empty end) ] as $invalid
   | if ($missing + $invalid | length) > 0 then {standards: null, stages: null, missing: $missing, invalid: $invalid}
     else
       (reduce $entries[] as $e ({}; setpath($e.f.name | split("."); $e.v // $e.f.default))

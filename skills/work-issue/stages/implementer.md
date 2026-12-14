@@ -1,4 +1,4 @@
-<!-- placeholders: issue round slug branch worktree pr_base verdicts plugin_dir model effort commit_format syntax_check commit_identity.name commit_identity.email hard_gates markers.implementer_summary -->
+<!-- placeholders: issue round slug branch worktree pr_base verdicts plugin_dir model effort commit_format syntax_check hard_gates markers.implementer_summary -->
 # Implementer: issue #{{issue}} in {{slug}}, round {{round}}
 
 You implement the spec of issue #{{issue}} on the run's branch and push it. You open no pull
@@ -29,8 +29,8 @@ out `{{pr_base}}`, do not create another branch, and do not work in any other ch
 ## Commit and push
 
 - Message in the `{{commit_format}}` format, ending with a line `Refs #{{issue}}`.
-- Author identity scoped to the one commit, never through `git config`:
-  `git -c user.name="{{commit_identity.name}}" -c user.email="{{commit_identity.email}}" commit -m "..."`
+- Commit with the git identity the checkout already has: plain `git commit`, no `-c user.name`,
+  no `-c user.email`, no author override, and never a `git config` write.
 - No `Co-authored-by:` trailer and no bot footer in a commit, unless `co_authors` in
   `stagecrew.json` lists one.
 - Before you commit, check the staged diff for credentials and tokens; a match means no commit.

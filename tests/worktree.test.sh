@@ -8,10 +8,13 @@ worktree=$root/scripts/worktree
 work=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 failures=0
-own_email=1+loop@users.noreply.github.com
+own_name='Example Author'
+own_email=1+example@users.noreply.github.com
 foreign_email=2+someone@users.noreply.github.com
-export GIT_AUTHOR_NAME=Loop GIT_COMMITTER_NAME=Loop GIT_AUTHOR_EMAIL=$own_email GIT_COMMITTER_EMAIL=$own_email
-export GIT_CONFIG_GLOBAL=$work/gitconfig
+# The only git identity is the fixture's own, in a global config inside the temp dir.
+export GIT_CONFIG_GLOBAL=$work/gitconfig GIT_CONFIG_NOSYSTEM=1
+git config --file "$GIT_CONFIG_GLOBAL" user.name "$own_name"
+git config --file "$GIT_CONFIG_GLOBAL" user.email "$own_email"
 
 fail() { echo "not ok: $*"; failures=$((failures + 1)); }
 
@@ -46,7 +49,7 @@ git init --quiet --bare "$work/origin.git"
 checkout=$work/checkout
 git clone --quiet "$work/origin.git" "$checkout" 2>/dev/null
 git -C "$checkout" switch --quiet -c dev
-jq --arg e "$own_email" '.pr_base = "dev" | .commit_identity.email = $e' "$root/stagecrew.json" >"$checkout/stagecrew.json"
+jq '.pr_base = "dev"' "$root/stagecrew.json" >"$checkout/stagecrew.json"
 git -C "$checkout" add stagecrew.json
 git -C "$checkout" commit --quiet -m "initial"
 git -C "$checkout" push --quiet origin dev
@@ -152,10 +155,28 @@ kept_case "a submodule" "$path/sub/sub-file"
 git -C "$checkout" worktree remove --force --force "$path"
 rm -f "$run_dir/worktree.json"
 
+# AC: a remote branch authored only by the checkout's user.email is reused; another author is not.
+[ "$(git -C "$checkout" config user.email)" = "$own_email" ] || fail "fixture: the checkout's user.email is not $own_email"
 push_branch feature/foreign-9 "$foreign_email"
 run "foreign commits" 2 in_run create "$checkout" 9 --branch feature/foreign-9
 [[ $err == *"$foreign_email"* ]] || fail "foreign commits: stderr does not name the author: $err"
 [ ! -e "$run_dir/worktree-9" ] && [ ! -e "$run_dir/worktree.json" ] || fail "foreign commits: something was created"
+
+# AC: an empty user.email or user.name in the checkout stops the preflight, naming the key.
+for key in user.email user.name; do
+  for form in unset empty; do
+    config=$work/gitconfig-$form-$key
+    cp -f "$GIT_CONFIG_GLOBAL" "$config"
+    case $form in
+      unset) git config --file "$config" --unset "$key" ;;
+      empty) git config --file "$config" "$key" '' ;;
+    esac
+    run "$form $key" 2 env GIT_CONFIG_GLOBAL="$config" STAGECREW_TMP_DIR="$run_dir" "$worktree" create "$checkout" 15 \
+      --branch feature/identity-15
+    [[ $err == *"git config $key is empty"* ]] || fail "$form $key: stderr does not name $key: $err"
+    [ ! -e "$run_dir/worktree-15" ] && [ ! -e "$run_dir/worktree.json" ] || fail "$form $key: something was created"
+  done
+done
 
 push_branch feature/resume-10 "$own_email"
 run "own commits" 0 in_run create "$checkout" 10 --branch feature/resume-10

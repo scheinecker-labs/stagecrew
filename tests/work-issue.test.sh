@@ -36,8 +36,10 @@ smells_unavailable='diff-smells: unavailable — '
 smells_base=''
 spec_unavailable='spec-check: unavailable — '
 gaps_heading='## [spec-check] gaps'
-own_email=1+loop@users.noreply.github.com
-export GIT_AUTHOR_NAME=Loop GIT_COMMITTER_NAME=Loop GIT_AUTHOR_EMAIL=$own_email GIT_COMMITTER_EMAIL=$own_email
+# The only git identity is the fixture's own, in a global config inside the temp dir.
+export GIT_CONFIG_GLOBAL=$work/gitconfig GIT_CONFIG_NOSYSTEM=1
+git config --file "$GIT_CONFIG_GLOBAL" user.name 'Example Author'
+git config --file "$GIT_CONFIG_GLOBAL" user.email 1+example@users.noreply.github.com
 
 # The shared stub lacks the login check and PR creation; this wrapper adds both, the PR as open PR $pr.
 export STUB_GH=$root/tests/stubs/gh STUB_PR=$pr STUB_ISSUE=$issue
@@ -71,8 +73,7 @@ run() {
 git init --quiet --bare "$work/origin.git"
 git clone --quiet "$work/origin.git" "$work/seed" 2>/dev/null
 git -C "$work/seed" switch --quiet -c dev
-jq --arg e "$own_email" '.pr_base = "dev" | .syntax_check = "true" | .smoke_test = "true" | .commit_identity.email = $e' \
-  "$root/stagecrew.json" >"$work/seed/stagecrew.json"
+jq '.pr_base = "dev" | .syntax_check = "true" | .smoke_test = "true"' "$root/stagecrew.json" >"$work/seed/stagecrew.json"
 git -C "$work/seed" add stagecrew.json
 git -C "$work/seed" commit --quiet -m "initial"
 git -C "$work/seed" push --quiet origin dev
