@@ -1,12 +1,25 @@
 #!/usr/bin/env bash
 # Usage: scripts/merge-gate <repo> <pr>
-# Passes when the PR carries labels.merge_approved of skills/work-issue/config-fields.json, added
-#   after its last push by an actor with a permitted role. Prints one JSON object.
-# Exit: 0 pass; 2 refused, the reason in the JSON and on stderr; 3 unavailable, one line on stderr.
+# Passes on the label path or, when that fails, on the loop path. Label path: the PR carries
+#   labels.merge_approved of skills/work-issue/config-fields.json, added after its last push by an
+#   actor with a permitted role; the last push is the newest check suite's creation, else the head's
+#   committer date. Loop path: the PR body has a line "Closes #<n>" (the first counts), and the latest
+#   comment on issue <n> whose first line starts with "## [stage:critic] " has the first line
+#   "## [stage:critic] APPROVE", a line "head-sha: <sha>" (the first counts) naming the PR head, and
+#   an author with a permitted role; it compares no times. Prints one JSON object; a pass names its path.
+# Exit: 0 pass; 2 refused on both paths, the label path's reason in .reason and the loop path's in
+#   .loop_reason, on stderr as one line "label: <reason>; loop: <reason>"; 3 unavailable (usage, the
+#   PR read, or a read of the label path once the label is present), one line on stderr. A failed
+#   read on the loop path is that path's reason.
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 fields=$here/../skills/work-issue/config-fields.json
 permitted_roles='["admin","maintain"]'
+close_keyword=Closes
+critic_heading='## [stage:critic] '
+approve_verdict=APPROVE
+head_key=head-sha
+login_pattern='^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$'
 ts_def='def ts: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;'
 
 unavailable() { echo "merge-gate: unavailable: $1" >&2; exit 3; }
@@ -16,48 +29,87 @@ slug=$1 pr=$2
 [[ $pr =~ ^[1-9][0-9]*$ ]] || unavailable "not a PR number: '$pr'"
 for tool in gh jq; do command -v "$tool" >/dev/null 2>&1 || unavailable "$tool not found"; done
 label=$(jq -er '.labels.merge_approved | strings' "$fields" 2>/dev/null) || unavailable "no labels.merge_approved in $fields"
+roles_text=$(jq -r 'join(", ")' <<<"$permitted_roles")
 
-# Usage: refused <reason>; prints the verdict with the reason, then exits 2.
-refused() {
-  jq -nc --arg l "$label" --arg r "$1" '{pass: false, label: $l, reason: $r}'
-  echo "merge-gate: refused: $1" >&2
-  exit 2
-}
-
-pr_facts=$(gh api "repos/$slug/pulls/$pr" 2>/dev/null | jq -ce --arg l "$label" '
+pr_facts=$(gh api "repos/$slug/pulls/$pr" 2>/dev/null | jq -ce --arg l "$label" --arg k "$close_keyword" '
   select((.labels | type) == "array" and (.head.sha | type) == "string")
-  | {labelled: any(.labels[]; .name == $l), head: .head.sha}' 2>/dev/null) \
+  | {labelled: any(.labels[]; .name == $l), head: .head.sha,
+     issue: ([(.body // "") | split("\n")[] | sub("\r$"; "") | capture("^\($k) #(?<n>[1-9][0-9]*)$").n] | first // "")}' 2>/dev/null) \
   || unavailable "cannot read the labels and the head of PR $pr"
 head=$(jq -r .head <<<"$pr_facts")
 [[ $head =~ ^[0-9a-f]{40}$ ]] || unavailable "not a head SHA: '$head'"
-jq -e .labelled <<<"$pr_facts" >/dev/null || refused "label $label is missing"
 
-# The push time: CI creates a check suite on every push; without one, the head's committer date.
-suite_time=$(gh api --paginate "repos/$slug/commits/$head/check-suites" 2>/dev/null \
-  | jq -er -s "$ts_def"' [.[].check_suites[].created_at | strings] | max_by(ts) // ""' 2>/dev/null) \
-  || unavailable "cannot read the check suites of $head"
-if [ -n "$suite_time" ]; then
-  pushed=$suite_time push_source="check suite"
-else
-  pushed=$(gh api "repos/$slug/commits/$head" 2>/dev/null | jq -er '.commit.committer.date | strings' 2>/dev/null) \
-    || unavailable "cannot read the committer date of $head"
-  push_source="committer date"
-fi
+# Usage: role_of <login>; prints the login's role on the repository.
+role_of() { gh api "repos/$slug/collaborators/$1/permission" 2>/dev/null | jq -er '.role_name | strings' 2>/dev/null; }
+permitted() { jq -ne --arg r "$1" --argjson ok "$permitted_roles" 'any($ok[]; . == $r)' >/dev/null; }
 
-# The latest add of the label counts.
-facts=$(gh api --paginate "repos/$slug/issues/$pr/timeline" 2>/dev/null | jq -ce -s --arg l "$label" --arg p "$pushed" "$ts_def"'
-  ([(add // [])[] | select(.event == "labeled" and .label.name == $l)] | last)
-  | select(.actor.login and .created_at)
-  | {actor: .actor.login, labeled_at: .created_at, after: ((.created_at | ts) > ($p | ts))}' 2>/dev/null) \
-  || unavailable "cannot read the add of label $label with its actor from the timeline of PR $pr"
-actor=$(jq -r .actor <<<"$facts")
-jq -e .after <<<"$facts" >/dev/null \
-  || refused "label $label (added $(jq -r .labeled_at <<<"$facts")) is older than the last push ($pushed, $push_source of $head)"
+# Usage: label_path; prints the pass and exits 0, or returns with label_reason set.
+label_path() {
+  local suite_time pushed push_source facts actor role
+  jq -e .labelled <<<"$pr_facts" >/dev/null || { label_reason="label $label is missing"; return 0; }
+  # The push time: CI creates a check suite on every push; without one, the head's committer date.
+  suite_time=$(gh api --paginate "repos/$slug/commits/$head/check-suites" 2>/dev/null \
+    | jq -er -s "$ts_def"' [.[].check_suites[].created_at | strings] | max_by(ts) // ""' 2>/dev/null) \
+    || unavailable "cannot read the check suites of $head"
+  if [ -n "$suite_time" ]; then
+    pushed=$suite_time push_source="check suite"
+  else
+    pushed=$(gh api "repos/$slug/commits/$head" 2>/dev/null | jq -er '.commit.committer.date | strings' 2>/dev/null) \
+      || unavailable "cannot read the committer date of $head"
+    push_source="committer date"
+  fi
+  # The latest add of the label counts.
+  facts=$(gh api --paginate "repos/$slug/issues/$pr/timeline" 2>/dev/null | jq -ce -s --arg l "$label" --arg p "$pushed" "$ts_def"'
+    ([(add // [])[] | select(.event == "labeled" and .label.name == $l)] | last)
+    | select(.actor.login and .created_at)
+    | {actor: .actor.login, labeled_at: .created_at, after: ((.created_at | ts) > ($p | ts))}' 2>/dev/null) \
+    || unavailable "cannot read the add of label $label with its actor from the timeline of PR $pr"
+  jq -e .after <<<"$facts" >/dev/null || {
+    label_reason="label $label (added $(jq -r .labeled_at <<<"$facts")) is older than the last push ($pushed, $push_source of $head)"
+    return 0
+  }
+  actor=$(jq -r .actor <<<"$facts")
+  [[ $actor =~ $login_pattern ]] || unavailable "not a login: '$actor'"
+  role=$(role_of "$actor") || unavailable "cannot read the permission of $actor"
+  permitted "$role" || { label_reason="$actor added label $label with role $role, not one of $roles_text"; return 0; }
+  jq -c --arg l "$label" --arg r "$role" --arg h "$head" --arg p "$pushed" --arg s "$push_source" \
+    '{pass: true, path: "label", label: $l, actor, role: $r, labeled_at, head: $h, last_push: $p, push_source: $s}' <<<"$facts"
+  exit 0
+}
 
-[[ $actor =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] || unavailable "not a login: '$actor'"
-role=$(gh api "repos/$slug/collaborators/$actor/permission" 2>/dev/null | jq -er '.role_name | strings' 2>/dev/null) \
-  || unavailable "cannot read the permission of $actor"
-jq -ne --arg r "$role" --argjson ok "$permitted_roles" 'any($ok[]; . == $r)' >/dev/null \
-  || refused "$actor added label $label with role $role, not one of $(jq -r 'join(", ")' <<<"$permitted_roles")"
-jq -c --arg l "$label" --arg r "$role" --arg h "$head" --arg p "$pushed" --arg s "$push_source" \
-  '{pass: true, label: $l, actor, role: $r, labeled_at, head: $h, last_push: $p, push_source: $s}' <<<"$facts"
+# Usage: loop_path; prints the pass and exits 0, or returns with loop_reason set.
+loop_path() {
+  local issue critic at reviewed actor role
+  issue=$(jq -r .issue <<<"$pr_facts")
+  [ -n "$issue" ] || { loop_reason="PR $pr has no line \"$close_keyword #<n>\""; return 0; }
+  critic=$(gh api --paginate "repos/$slug/issues/$issue/comments" 2>/dev/null \
+    | jq -ce -s --arg h "$critic_heading" --arg k "$head_key" "$ts_def"'
+    [(add // [])[] | ((.body // "") | split("\n") | map(sub("\r$"; ""))) as $lines
+     | {first: ($lines[0] // ""), at: .created_at, login: (.user.login // ""),
+        reviewed: ([$lines[] | capture("^\($k): (?<s>[0-9a-f]{40})$").s] | first // "")}
+     | select(.first | startswith($h))]
+    | {latest: max_by(.at | ts)}' 2>/dev/null) \
+    || { loop_reason="cannot read the comments of issue $issue"; return 0; }
+  jq -e .latest <<<"$critic" >/dev/null || { loop_reason="issue $issue has no critic comment"; return 0; }
+  at=$(jq -r .latest.at <<<"$critic")
+  jq -e --arg v "$critic_heading$approve_verdict" '.latest.first == $v' <<<"$critic" >/dev/null \
+    || { loop_reason="the latest critic comment on issue $issue ($at) is not $approve_verdict"; return 0; }
+  reviewed=$(jq -r .latest.reviewed <<<"$critic")
+  [ -n "$reviewed" ] || { loop_reason="the critic $approve_verdict on issue $issue ($at) has no line \"$head_key: <sha>\""; return 0; }
+  [ "$reviewed" = "$head" ] \
+    || { loop_reason="the critic $approve_verdict on issue $issue ($at) names $head_key $reviewed, not the PR head $head"; return 0; }
+  actor=$(jq -r .latest.login <<<"$critic")
+  [[ $actor =~ $login_pattern ]] || { loop_reason="the author of the critic $approve_verdict on issue $issue is not a login"; return 0; }
+  role=$(role_of "$actor") || { loop_reason="cannot read the permission of $actor"; return 0; }
+  permitted "$role" || { loop_reason="$actor posted the critic $approve_verdict on issue $issue with role $role, not one of $roles_text"; return 0; }
+  jq -nc --arg l "$label" --arg a "$actor" --arg r "$role" --argjson i "$issue" --arg c "$at" --arg h "$head" \
+    '{pass: true, path: "loop", label: $l, actor: $a, role: $r, issue: $i, comment_at: $c, head: $h}'
+  exit 0
+}
+
+label_reason='' loop_reason=''
+label_path
+loop_path
+jq -nc --arg l "$label" --arg r "$label_reason" --arg o "$loop_reason" '{pass: false, label: $l, reason: $r, loop_reason: $o}'
+echo "merge-gate: refused: label: $label_reason; loop: $loop_reason" >&2
+exit 2
