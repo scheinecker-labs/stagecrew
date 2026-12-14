@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: tests/merge-gate.test.sh
-# Runs scripts/merge-gate and hooks/merge-gate-hook against tests/stubs/gh with PR, timeline and
-# permission fixtures built at runtime.
+# Runs scripts/merge-gate and hooks/merge-gate-hook against tests/stubs/gh with PR, timeline, issue
+# comment and permission fixtures built at runtime.
 # Exit: 0 all passed, 1 a case failed.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -16,6 +16,10 @@ label=$(jq -r .labels.merge_approved "$root/skills/work-issue/config-fields.json
 pushed=2026-12-01T10:00:00Z
 before=2026-12-01T09:00:00Z
 after=2026-12-01T11:00:00Z
+later=2026-12-01T12:00:00Z
+approve='## [stage:critic] APPROVE'
+revise='## [stage:critic] REVISE'
+closes='Closes #7'
 
 fail() { echo "not ok: $*"; failures=$((failures + 1)); }
 
@@ -78,6 +82,24 @@ committed() {
 }
 
 labeled() { jq -nc --arg l "$label" --arg a "$1" --arg t "$2" '{event: "labeled", label: {name: $l}, actor: {login: $a}, created_at: $t}'; }
+
+# Usage: body <number> <text>; the PR's body.
+body() {
+  local file=$GH_STUB_DIR/api/repos/$repo/pulls/$1.json
+  jq --arg b "$2" '.body = $b' "$file" >"$file.new"
+  mv -f "$file.new" "$file"
+}
+
+# Usage: comments <issue> <comment-json>...; the issue's comments.
+comments() {
+  local dir=$GH_STUB_DIR/api/repos/$repo/issues/$1
+  shift
+  mkdir -p "$dir"
+  jq -n '$ARGS.positional | map(fromjson)' --args "$@" >"$dir/comments.json"
+}
+
+# Usage: comment <first-line> <login> <created-at>; one issue comment with a second line.
+comment() { jq -nc --arg b "$1"$'\n\nSecond line.' --arg a "$2" --arg t "$3" '{body: $b, user: {login: $a}, created_at: $t}'; }
 
 # Usage: event <command>; the PreToolUse event for a Bash call, as the hook's stdin.
 event() { jq -n --arg c "$1" --arg d "$work" '{hook_event_name: "PreToolUse", tool_name: "Bash", cwd: $d, tool_input: {command: $c}}' >"$work/stdin"; }
@@ -187,6 +209,117 @@ fresh usage
 run "no arguments" 3 "$gate"
 run "not a PR number" 3 "$gate" "$repo" five
 
+# The loop path: PR 8 without the label closes issue 7, whose Critic approves.
+fresh loop
+pr 8 '[]'
+body 8 $'## Summary\n\n'"$closes"$'\nCloses #9'
+suites 8 "$pushed"
+comments 7 "$(comment "$revise" owner-a "$before")" "$(comment "$approve" owner-a "$after")" \
+  "$(comment '## [stage:closer] failed' dev-b "$later")" "$(comment 'Looks good.' dev-b "$later")"
+role owner-a admin
+run "loop: admin APPROVE after push" 0 "$gate" "$repo" 8
+expect "loop: admin APPROVE after push" '[.pass, .path, .issue, .actor, .role, .comment_at, .last_push, .push_source, .head]' \
+  "[true,\"loop\",7,\"owner-a\",\"admin\",\"$after\",\"$pushed\",\"check suite\",\"$(sha 8)\"]"
+expect "loop: admin APPROVE after push" 'has("labeled_at")' false
+role owner-a maintain
+run "loop: maintain APPROVE after push" 0 "$gate" "$repo" 8
+expect "loop: maintain APPROVE after push" .role '"maintain"'
+
+fresh loop-revise
+pr 8 '[]'
+body 8 "$closes"
+suites 8 "$pushed"
+comments 7 "$(comment "$revise" owner-a "$later")" "$(comment "$approve" owner-a "$after")"
+role owner-a admin
+run "loop: REVISE after an APPROVE" 2 "$gate" "$repo" 8
+says "loop: REVISE after an APPROVE" "loop: the latest critic comment on issue 7 ($later) is not APPROVE"
+expect "loop: REVISE after an APPROVE" '[.pass, .reason, .loop_reason]' \
+  "[false,\"label $label is missing\",\"the latest critic comment on issue 7 ($later) is not APPROVE\"]"
+
+fresh loop-stale
+pr 8 '[]'
+body 8 "$closes"
+suites 8 "$pushed"
+comments 7 "$(comment "$approve" owner-a "$before")"
+role owner-a admin
+run "loop: APPROVE before the push" 2 "$gate" "$repo" 8
+says "loop: APPROVE before the push" "loop: critic APPROVE on issue 7 (posted $before) is older than the last push ($pushed, check suite of $(sha 8))"
+comments 7 "$(comment "$approve" owner-a "$pushed")"
+run "loop: APPROVE at the push time" 2 "$gate" "$repo" 8
+says "loop: APPROVE at the push time" "older than the last push"
+suites 8
+committed 8 "$pushed"
+comments 7 "$(comment "$approve" owner-a "$before")"
+run "loop: APPROVE before the commit" 2 "$gate" "$repo" 8
+says "loop: APPROVE before the commit" "older than the last push ($pushed, committer date of $(sha 8))"
+comments 7 "$(comment "$approve" owner-a "$after")"
+run "loop: APPROVE after the commit" 0 "$gate" "$repo" 8
+expect "loop: APPROVE after the commit" '[.path, .push_source]' '["loop","committer date"]'
+
+fresh loop-writer
+pr 8 '[]'
+body 8 "$closes"
+suites 8 "$pushed"
+comments 7 "$(comment "$approve" dev-b "$after")"
+role dev-b write
+run "loop: APPROVE by write" 2 "$gate" "$repo" 8
+says "loop: APPROVE by write" "loop: dev-b posted the critic APPROVE on issue 7 with role write, not one of admin, maintain"
+
+fresh loop-no-closes
+pr 8 '[]'
+body 8 "Fixes the gate. Closes #7 later."
+suites 8 "$pushed"
+comments 7 "$(comment "$approve" owner-a "$after")"
+role owner-a admin
+run "loop: no Closes line, no label" 2 "$gate" "$repo" 8
+says "loop: no Closes line, no label" "refused: label: label $label is missing; loop: PR 8 has no line \"Closes #<n>\""
+! grep -q issues/7/comments "$GH_STUB_DIR/calls" || fail "loop: no Closes line: the comments were read"
+
+fresh loop-crlf
+pr 8 '[]'
+body 8 $'Summary.\r\n'"$closes"$'\r\n'
+suites 8 "$pushed"
+comments 7 "$(jq -nc --arg b "$approve"$'\r\nBody.' --arg t "$after" '{body: $b, user: {login: "owner-a"}, created_at: $t}')"
+role owner-a admin
+run "loop: CRLF line ends" 0 "$gate" "$repo" 8
+expect "loop: CRLF line ends" '[.path, .issue]' '["loop",7]'
+
+fresh loop-reads
+pr 8 '[]'
+body 8 "$closes"
+suites 8 "$pushed"
+run "loop: comments read fails" 2 "$gate" "$repo" 8
+says "loop: comments read fails" "loop: cannot read the comments of issue 7"
+comments 7 "$(comment 'Not yet.' owner-a "$after")"
+run "loop: no critic comment" 2 "$gate" "$repo" 8
+says "loop: no critic comment" "loop: issue 7 has no critic comment"
+comments 7 "$(comment "$approve" owner-a "$after")"
+run "loop: permission read fails" 2 "$gate" "$repo" 8
+says "loop: permission read fails" "loop: cannot read the permission of owner-a"
+comments 7 "$(comment "$approve" 'a/b' "$after")"
+run "loop: author not a login" 2 "$gate" "$repo" 8
+says "loop: author not a login" "loop: the author of the critic APPROVE on issue 7 is not a login"
+rm -f "$GH_STUB_DIR/api/repos/$repo/commits/$(sha 8)/check-suites.json"
+comments 7 "$(comment "$approve" owner-a "$after")"
+run "loop: check suite read fails" 2 "$gate" "$repo" 8
+says "loop: check suite read fails" "loop: cannot read the check suites of $(sha 8)"
+
+# The label path runs first; a label that fails leaves the loop path.
+fresh both
+pr 8 "[\"$label\"]" "$(labeled owner-a "$after")"
+body 8 "$closes"
+suites 8 "$pushed"
+comments 7 "$(comment "$approve" owner-a "$after")"
+role owner-a admin
+run "both: label passes first" 0 "$gate" "$repo" 8
+expect "both: label passes first" '[.path, .labeled_at]' "[\"label\",\"$after\"]"
+! grep -q issues/7/comments "$GH_STUB_DIR/calls" || fail "both: label passes first: the comments were read"
+pr 8 "[\"$label\"]" "$(labeled owner-a "$before")"
+body 8 "$closes"
+run "both: stale label, loop passes" 0 "$gate" "$repo" 8
+expect "both: stale label, loop passes" .path '"loop"'
+[ "$(grep -c check-suites "$GH_STUB_DIR/calls")" -eq 2 ] || fail "both: the push time was read more than once per run"
+
 # The hook: PR 5 passes, PR 6 is refused.
 fresh hook
 pr 6 '[]'
@@ -210,7 +343,7 @@ grep -qx "pr view --repo $repo --json number,url" "$GH_STUB_DIR/calls" || fail "
 pr 6 '[]'
 event "cd $work && gh pr merge 6 --squash"
 run "hook: pr merge refused" 2 "$hook"
-says "hook: pr merge refused" "PR 6 in $repo: merge-gate: refused: label $label is missing"
+says "hook: pr merge refused" "PR 6 in $repo: merge-gate: refused: label: label $label is missing"
 event "\"gh\" pr 'merge' 6"
 run "hook: quoted command words" 2 "$hook"
 says "hook: quoted command words" "PR 6 in $repo: merge-gate: refused"

@@ -65,7 +65,7 @@ Any other line, and any line that does not hold, is named in the comment.
 | 0 | `merged` | Merged and cleaned up | The loop is done. |
 | 2 | `failed` | A check still in progress at the cap | Resumable: the PR stays open; run the closer again later. |
 | 3 | `failed` | Unavailable: bad input, a failed read, the merge call failed, or a step after the merge failed | Read the cause; when the merge happened, finish the failed steps by hand. |
-| 4 | `failed` | The merge gate refused | The owner adds the approval label after the last push, then the closer runs again. |
+| 4 | `failed` | The merge gate refused on both paths | The owner adds the approval label after the last push, or a new Critic APPROVE follows the last push, then the closer runs again. |
 | 5 | `failed` | A deferred criterion does not hold | Fix the PR body or the check, or ask the owner; the comment names each line. |
 | 6 | `ci-failed` | A check failed | Not resumable: the verdict routes to `revise`, a new Implementer round within the revise cap. |
 

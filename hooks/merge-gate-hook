@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: hooks/merge-gate-hook < <PreToolUse event JSON>
 # Denies a Bash call that runs `gh pr merge` or a `gh api` pull-request merge unless scripts/merge-gate
-#   passes for every PR the call merges, and denies a branch merge and a call it cannot check.
+#   passes for every PR the call merges, on the approval label or on the loop's own Critic APPROVE
+#   on the issue the PR closes, and denies a branch merge and a call it cannot check.
 # It catches an accidental merge; scripts/merge-gate before the Closer and the token's scope are the
 #   gate. Known limits, best effort only: a body read from a file or stdin, eval, bash -c, sh -c, and
 #   a script that calls gh itself.
