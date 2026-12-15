@@ -235,6 +235,15 @@ made_branch 18 feature/squashed-18
 run "cleanup --merged its tip" 0 in_run cleanup --merged "$tip"
 expect "cleanup --merged its tip" '[.removed, .branch_deleted]' '[true,true]'
 ! git -C "$checkout" show-ref --verify --quiet refs/heads/feature/squashed-18 || fail "cleanup --merged its tip: the branch is still there"
+# A branch pushed without -u has no upstream, and its tip is not in the checkout's HEAD.
+branch=feature/no-upstream-21
+run "create $branch" 0 in_run create "$checkout" 21 --branch "$branch"
+git -C "$run_dir/worktree-21" commit --quiet --allow-empty -m "work on $branch"
+git -C "$run_dir/worktree-21" push --quiet origin "$branch" 2>/dev/null
+tip=$(git -C "$run_dir/worktree-21" rev-parse HEAD)
+! git -C "$checkout" rev-parse --verify --quiet "$branch@{upstream}" >/dev/null 2>&1 || fail "fixture: $branch has an upstream"
+run "cleanup --merged a branch without upstream" 0 in_run cleanup --merged "$tip"
+expect "cleanup --merged a branch without upstream" .branch_deleted true
 
 # AC: a record without base_ref, or a base_ref the fetch cannot reach, keeps a branch in the base.
 for form in no-base-ref unreachable-base-ref; do
@@ -248,6 +257,27 @@ for form in no-base-ref unreachable-base-ref; do
   run "cleanup of a record with $form" 0 in_run cleanup
   branch_kept "cleanup of a record with $form" "feature/$form-19"
 done
+# AC: a record without base_ref keeps the branch under --merged at its tip as well.
+branch=feature/no-base-ref-merged-22
+run "create for a record without base_ref" 0 in_run create "$checkout" 22 --branch "$branch"
+jq 'del(.base_ref)' "$run_dir/worktree.json" >"$work/record.json"
+mv -f "$work/record.json" "$run_dir/worktree.json"
+run "cleanup --merged of a record without base_ref" 0 in_run cleanup --merged "$(git -C "$checkout" rev-parse "$branch")"
+branch_kept "cleanup --merged of a record without base_ref" "$branch"
+
+# A failed fetch keeps the branch even while a stale local tracking ref of base_ref holds its tip:
+# base_ref names a branch deleted in the origin directly, so the checkout still has its ref.
+branch=feature/gone-base-23 gone=base-gone-23
+run "create for a base_ref deleted in the origin" 0 in_run create "$checkout" 23 --branch "$branch"
+git -C "$checkout" push --quiet origin "refs/heads/$branch:refs/heads/$gone"
+git -C "$checkout" fetch --quiet origin "+refs/heads/$gone:refs/remotes/origin/$gone"
+git -C "$work/origin.git" update-ref -d "refs/heads/$gone"
+jq --arg b "origin/$gone" '.base_ref = $b' "$run_dir/worktree.json" >"$work/record.json"
+mv -f "$work/record.json" "$run_dir/worktree.json"
+git -C "$checkout" merge-base --is-ancestor "$branch" "refs/remotes/origin/$gone" \
+  || fail "fixture: the local origin/$gone does not hold the tip of $branch"
+run "cleanup with a base_ref deleted in the origin" 0 in_run cleanup
+branch_kept "cleanup with a base_ref deleted in the origin" "$branch"
 
 # The base is fetched at cleanup: a branch that reached the remote base after create is deleted.
 made_branch 20 feature/landed-20

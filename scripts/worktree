@@ -6,10 +6,10 @@
 #   user.email; prints {worktree_path, branch, base, reused} and records it, with base_ref
 #   origin/<pr_base>, in <tmp_dir>/worktree.json.
 # cleanup: removes the recorded worktree when it is clean. It deletes the local branch only when
-#   create made it and its tip is an ancestor of base_ref fetched at cleanup, or equals the full
-#   <sha> given with --merged (a squash-merged head); its upstream plays no part, and a failed
-#   fetch or a record without base_ref keeps it. Prints {worktree_path, removed, branch,
-#   branch_deleted}.
+#   create made it, the record has a base_ref under origin/, and the tip equals the full <sha>
+#   given with --merged (a squash-merged head; no fetch is made) or else is an ancestor of base_ref
+#   fetched at cleanup, where a failed fetch keeps it. Its upstream plays no part. Prints
+#   {worktree_path, removed, branch, branch_deleted}.
 # Exit: 0 done; 2 refused (the checkout's git user.email or user.name is empty, the remote branch
 #   has foreign commits, the local branch has commits the start point lacks, this run already has
 #   a worktree), the reason on stderr; 3 unavailable, one line on stderr only; 4 kept: the
@@ -41,13 +41,14 @@ unsaved() {
   git -C "$1" rev-list -n 1 HEAD --not --branches --tags --remotes
 }
 
-# Usage: deletable <repo> <branch> <base_ref> <merged-sha>; succeeds when the tip of <branch> equals
-# <merged-sha> or is an ancestor of <base_ref> as the remote has it now.
+# Usage: deletable <repo> <branch> <base_ref> <merged-sha>; succeeds when <base_ref> is under the
+# remote and the tip of <branch> equals <merged-sha> or is an ancestor of <base_ref> as the remote
+# has it now.
 deletable() {
   local tip
+  [[ $3 == "$remote"/?* ]] || return 1
   tip=$(git -C "$1" rev-parse --verify --quiet "refs/heads/$2^{commit}") || return 1
   [ "$tip" != "$4" ] || return 0
-  [[ $3 == "$remote"/?* ]] || return 1
   git -C "$1" fetch --quiet "$remote" "+refs/heads/${3#"$remote"/}:refs/remotes/$3" 2>/dev/null || return 1
   git -C "$1" merge-base --is-ancestor "$tip" "refs/remotes/$3"
 }
