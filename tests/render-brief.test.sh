@@ -99,8 +99,8 @@ says "critic: lens in order" "$critic" '1. correct;' '2. tested at the layer the
 # AC: each stage brief states its scope rule, the critic's right after lens point 6.
 says "validator: notes name no behaviour" "$work/out/validator-round-1.md" \
   'A note never says what to build, keep, add or handle: behaviour the spec leaves open and the implementation would have to decide is a gap under `### Gaps`, and the verdict is STOP.'
-says "critic: out-of-scope behaviour is removed" "$critic" '6. nothing the criteria do not require.' \
-  'A defect in behaviour no criterion asks for is a REVISE item to remove that behaviour, never to fix or extend it;'
+says "critic: out-of-scope behaviour is removed" "$critic" \
+  '6. nothing the criteria do not require. A defect in behaviour the diff adds and no criterion asks for is a REVISE item to remove that behaviour, never to fix or extend it; it may name a follow-up issue.'
 says "implementer: notes are hints" "$impl" \
   "The Validator's notes are hints; the acceptance criteria alone decide what to build."
 says "critic: old names" "$critic" 'For a renamed or removed name, search for the old name outside the diff.'
