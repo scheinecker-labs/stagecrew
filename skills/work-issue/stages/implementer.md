@@ -18,7 +18,8 @@ out `{{pr_base}}`, do not create another branch, and do not work in any other ch
 ## Implement
 
 1. Look at how the repository already does similar things and follow it.
-2. Implement to the spec: every acceptance criterion is covered by your diff. Change the files the
+2. Implement to the spec: every acceptance criterion is covered by your diff. The Validator's
+   notes are hints; the acceptance criteria alone decide what to build. Change the files the
    issue names; a file outside that list needs its reason in your stage comment.
 3. Write the tests: every behaviour criterion gets a test through the real entry point (an
    integration test), and the test names its criterion. Unit tests for dense logic only. No
