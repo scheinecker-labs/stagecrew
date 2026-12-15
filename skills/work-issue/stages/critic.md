@@ -25,7 +25,9 @@ change no code and push nothing; your stage comment is your only output.
 2. **Hard gates**: `{{hard_gates}}`.
 3. **The lens**, in this order: 1. correct; 2. tested at the layer the criterion names; 3. no
    history in comments; 4. no repeated or meaningful literal without a name; 5. no abstraction
-   with a single implementation; 6. nothing the criteria do not require.
+   with a single implementation; 6. nothing the criteria do not require. A defect in behaviour no
+   criterion asks for is a REVISE item to remove that behaviour, never to fix or extend it; it may
+   name a follow-up issue.
    For a renamed or removed name, search for the old name outside the diff.
 4. **The review rules** below, if there are any.
 5. **Built-in review**, a command of Claude Code itself: `/code-review high` on `{{branch}}`

@@ -32,8 +32,10 @@ A doubt you can settle by reading the repository is not a gap: settle it and say
 
 One of: {{verdicts}}.
 
-- **GO**: every point above holds. Notes that do not block (a likely pitfall, a file worth reading
-  first) go under `### Notes for the implementer`.
+- **GO**: every point above holds. Notes that do not block go under `### Notes for the implementer`:
+  a risk ("may fail for …"), a file worth reading first, a pitfall. A note never says what to
+  build, keep, add or handle: behaviour the spec leaves open and the implementation would have to
+  decide is a gap under `### Gaps`, and the verdict is STOP.
 - **STOP**: list each gap under `### Gaps`, one list line each, naming the criterion or section
   and what is missing. A STOP hands the gaps back to the issue author.
 
