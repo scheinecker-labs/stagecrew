@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Usage: STAGECREW_TMP_DIR=<tmp_dir> scripts/worktree create <repo-path> <issue> --branch <name>
-#        STAGECREW_TMP_DIR=<tmp_dir> scripts/worktree cleanup
+#        STAGECREW_TMP_DIR=<tmp_dir> scripts/worktree cleanup [--merged <sha>]
 # create: a worktree at <tmp_dir>/worktree-<issue> on <name>, cut from origin/<pr_base>, or from
 #   origin/<name> when that branch exists and carries only commits by the checkout's git
-#   user.email; prints {worktree_path, branch, base, reused} and records it in
-#   <tmp_dir>/worktree.json.
-# cleanup: removes the recorded worktree when it is clean, and the local branch when create made
-#   it and it is merged; prints {worktree_path, removed, branch, branch_deleted}.
+#   user.email; prints {worktree_path, branch, base, reused} and records it, with base_ref
+#   origin/<pr_base>, in <tmp_dir>/worktree.json.
+# cleanup: removes the recorded worktree when it is clean. It deletes the local branch only when
+#   create made it and its tip is an ancestor of base_ref fetched at cleanup, or equals the full
+#   <sha> given with --merged (a squash-merged head); its upstream plays no part, and a failed
+#   fetch or a record without base_ref keeps it. Prints {worktree_path, removed, branch,
+#   branch_deleted}.
 # Exit: 0 done; 2 refused (the checkout's git user.email or user.name is empty, the remote branch
 #   has foreign commits, the local branch has commits the start point lacks, this run already has
 #   a worktree), the reason on stderr; 3 unavailable, one line on stderr only; 4 kept: the
@@ -17,6 +20,8 @@ set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 remote=origin
 identity_keys='user.email user.name'
+sha_pattern='^[0-9a-f]{40}$'
+usage="usage: worktree create <repo-path> <issue> --branch <name> | worktree cleanup [--merged <sha>]"
 
 unavailable() { echo "worktree: unavailable: $1" >&2; exit 3; }
 refused() { echo "worktree: refused: $1" >&2; exit 2; }
@@ -36,18 +41,36 @@ unsaved() {
   git -C "$1" rev-list -n 1 HEAD --not --branches --tags --remotes
 }
 
+# Usage: deletable <repo> <branch> <base_ref> <merged-sha>; succeeds when the tip of <branch> equals
+# <merged-sha> or is an ancestor of <base_ref> as the remote has it now.
+deletable() {
+  local tip
+  tip=$(git -C "$1" rev-parse --verify --quiet "refs/heads/$2^{commit}") || return 1
+  [ "$tip" != "$4" ] || return 0
+  [[ $3 == "$remote"/?* ]] || return 1
+  git -C "$1" fetch --quiet "$remote" "+refs/heads/${3#"$remote"/}:refs/remotes/$3" 2>/dev/null || return 1
+  git -C "$1" merge-base --is-ancestor "$tip" "refs/remotes/$3"
+}
+
 for tool in git jq; do command -v "$tool" >/dev/null 2>&1 || unavailable "$tool not found"; done
 tmp_dir=${STAGECREW_TMP_DIR:-}
 [ -n "$tmp_dir" ] && [ -d "$tmp_dir" ] || unavailable "STAGECREW_TMP_DIR is not a directory: '$tmp_dir'"
 tmp_dir=$(cd "$tmp_dir" && pwd -P)
 record=$tmp_dir/worktree.json
 
-if [ "${1:-}" = cleanup ] && [ "$#" -eq 1 ]; then
+if [ "${1:-}" = cleanup ]; then
+  merged=''
+  case $# in
+    1) ;;
+    3) [ "$2" = --merged ] && [[ $3 =~ $sha_pattern ]] || unavailable "$usage"; merged=$3 ;;
+    *) unavailable "$usage" ;;
+  esac
   if [ ! -f "$record" ]; then
     jq -nc '{worktree_path: null, removed: false, branch: null, branch_deleted: false}'
     exit 0
   fi
-  IFS=$'\t' read -r repo_path dir branch created < <(jq -r '[.repo_path, .worktree_path, .branch, .created_branch] | @tsv' "$record") \
+  IFS=$'\t' read -r repo_path dir branch created base_ref \
+    < <(jq -r '[.repo_path, .worktree_path, .branch, .created_branch, (.base_ref // "")] | @tsv' "$record") \
     || unavailable "unreadable record $record"
   removed=false deleted=false
   if git -C "$repo_path" worktree list --porcelain 2>/dev/null | grep -qxF "worktree $dir"; then
@@ -61,7 +84,8 @@ if [ "${1:-}" = cleanup ] && [ "$#" -eq 1 ]; then
     git -C "$repo_path" worktree remove "$dir" >/dev/null 2>&1 || kept "git refused to remove $dir"
     removed=true
   fi
-  if [ "$created" = true ] && git -C "$repo_path" branch -d "$branch" >/dev/null 2>&1; then deleted=true; fi
+  if [ "$created" = true ] && deletable "$repo_path" "$branch" "$base_ref" "$merged" \
+    && git -C "$repo_path" branch -D "$branch" >/dev/null 2>&1; then deleted=true; fi
   rm -f "$record"
   jq -nc --arg p "$dir" --argjson r "$removed" --arg b "$branch" --argjson d "$deleted" \
     '{worktree_path: $p, removed: $r, branch: $b, branch_deleted: $d}'
@@ -69,7 +93,7 @@ if [ "${1:-}" = cleanup ] && [ "$#" -eq 1 ]; then
 fi
 
 [ "${1:-}" = create ] && [ "$#" -eq 5 ] && [ "$4" = --branch ] \
-  || unavailable "usage: worktree create <repo-path> <issue> --branch <name> | worktree cleanup"
+  || unavailable "$usage"
 repo_path=$2 issue=$3 branch=$5
 [[ $issue =~ ^[1-9][0-9]*$ ]] || unavailable "not an issue number: '$issue'"
 git check-ref-format --branch "$branch" >/dev/null 2>&1 || unavailable "not a branch name: '$branch'"
@@ -107,8 +131,8 @@ if git -C "$repo_path" show-ref --verify --quiet "refs/heads/$branch"; then
 fi
 git -C "$repo_path" worktree add --quiet --no-track -B "$branch" "$dir" "$start" >/dev/null 2>&1 \
   || unavailable "git worktree add $dir $start failed"
-jq -n --arg r "$repo_path" --arg p "$dir" --arg b "$branch" --argjson c "$created" \
-  '{repo_path: $r, worktree_path: $p, branch: $b, created_branch: $c}' >"$record" \
+jq -n --arg r "$repo_path" --arg p "$dir" --arg b "$branch" --argjson c "$created" --arg br "$remote/$base" \
+  '{repo_path: $r, worktree_path: $p, branch: $b, created_branch: $c, base_ref: $br}' >"$record" \
   || unavailable "cannot write $record"
 jq -nc --arg p "$dir" --arg b "$branch" --arg s "$start" --argjson r "$reused" \
   '{worktree_path: $p, branch: $b, base: $s, reused: $r}'

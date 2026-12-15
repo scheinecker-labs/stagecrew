@@ -37,7 +37,8 @@ APPROVE; the parent runs it and records its verdict. No model is dispatched for 
    runs `scripts/merge-gate`, squash-merges as the `gh` account with no author email, so GitHub
    uses that account's own commit email, closes the issue, deletes the remote branch (skipped for
    a head in a fork; a branch already deleted is no failure), runs `deploy_command` when it is
-   set, releases the claim and runs `scripts/worktree cleanup`. It posts
+   set, releases the claim and runs `scripts/worktree cleanup --merged <head>`, so a local branch
+   whose tip is the squash-merged head is deleted too. It posts
    `## [stage:closer] <verdict>`, which names the exit and its cause and ends with the audit line,
    and prints `{verdict, exit, cause, pr, head, notes}`.
 
