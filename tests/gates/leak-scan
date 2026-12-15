@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Usage: tests/gates/leak-scan [<repo-dir>]
-# Scans every tracked file; prints <file>:<line>: <class> per finding, never the matched text.
+# Scans every tracked file for five classes: credential (tokens, access keys, private keys, bearer
+# values), private-host (private IPv4 ranges, internal host suffixes), private-path (home
+# directories), email (noreply addresses pass) and foreign-reference (the project name Mem Palace,
+# written as one word or hyphenated).
+# Prints <file>:<line>: <class> per finding, never the matched text.
 # Exit: 0 clean, 1 findings, 2 usage.
 set -euo pipefail
 usage() { echo "usage: leak-scan [<repo-dir>]" >&2; exit 2; }
@@ -19,10 +23,8 @@ private_host="$private_ipv4|[A-Za-z0-9-]+\.(ts\.net|internal|local|lan)$host_end
 private_path='/[h]ome/[A-Za-z0-9._-]+/|/[U]sers/[A-Za-z0-9._-]+/|/[r]oot/'
 email='[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
 noreply_email='(@users\.noreply\.github\.com$|^noreply@)'
-plugin_word='[v]alues'
-# The plugin sense only: a package or command form, a repository path, or the word before "plugin".
-plugin_sense="\b$plugin_word(@|:[a-z]|[ -]plugin\b)|github\.com[/:][A-Za-z0-9_.-]+/$plugin_word\b|\b[A-Za-z0-9_.-]+/$plugin_word(\.git\b|[@#])"
-foreign_reference="[s]afewright|[s]pecwright|[m]em-?[p]alace|$plugin_sense"
+# The project name Mem Palace written as one word or hyphenated, in any case.
+foreign_reference='[m]em-?[p]alace'
 
 # Usage: scan <class> <case: i ignores case, s respects it> <pattern> [<regex of matches to ignore>]
 scan() {

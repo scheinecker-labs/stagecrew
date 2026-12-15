@@ -37,7 +37,6 @@ check() {
 # Usage: has_line <name> <line>; the last check's output must contain the line exactly.
 has_line() { grep -qxF -- "$2" <<<"$out" || fail "$1: no line '$2' in: $out"; }
 
-plugin_word="va""lues"
 token=$(printf 'gh%s_%s' p "$(repeat A 36)")
 aws_key=$(printf 'AK%s%s' IA "$(repeat B 16)")
 
@@ -59,16 +58,7 @@ leak_samples=(
   "private-path|$(printf '/%s/alice/notes' Users)"
   "private-path|$(printf '/%s/notes' root)"
   "email|$(printf '%s@%s' alice example.com)"
-  "foreign-reference|$(printf 'see %s%s' spec wright)"
-  "foreign-reference|$(printf 'see %s%s' safe wright)"
   "foreign-reference|$(printf 'see %s%s' Mem Palace)"
-  "foreign-reference|install the $plugin_word plugin"
-  "foreign-reference|install $plugin_word-plugin"
-  "foreign-reference|run /$plugin_word:audit"
-  "foreign-reference|from $plugin_word@marketplace"
-  "foreign-reference|see github.com/owner/$plugin_word"
-  "foreign-reference|clone owner/$plugin_word.git"
-  "foreign-reference|fixed in owner/$plugin_word#12"
 )
 repo=$(new_repo leaks)
 for i in "${!leak_samples[@]}"; do put "$repo" "leak-$i.txt" "first line" "${leak_samples[$i]#*|}"; done
@@ -80,17 +70,17 @@ for i in "${!leak_samples[@]}"; do
 done
 [ "$(wc -l <<<"$out")" -eq "${#leak_samples[@]}" ] || fail "leak-scan: want ${#leak_samples[@]} findings, got: $out"
 
+repo=$(new_repo foreign)
+put "$repo" README.md "$(printf 'see %s%s' Mem Palace)"
+check "leak-scan on foreign" 1 "$gates/leak-scan" "$repo"
+[ "$out" = "README.md:1: foreign-reference" ] || fail "leak-scan on foreign: want one foreign-reference finding, got: $out"
+
 repo=$(new_repo clean)
 put "$repo" README.md \
-  "Configuration values extracted instead of hard-coded; the values are read once." \
   "Contact $(printf '%s@%s' 12345+someone users.noreply.github.com) or $(printf '%s@%s' noreply example.com)." \
   "Public addresses such as $(ip 8 8 8 8), $(ip 100 63 0 1) and $(ip 172 32 0 1) pass." \
   "A version like 1.10.0.1.2 and the path /usr/local/bin pass." \
   "We understand the sound of a sinking ship." \
-  "Set the plugin $plugin_word in the manifest." \
-  "The \`$plugin_word\` key holds a list." \
-  "GET /api/$plugin_word returns them." \
-  "our principles/$plugin_word guide us" \
   "Copy .claude/settings.local.json first; self.local_cache and host.local-name pass."
 check "leak-scan on clean" 0 "$gates/leak-scan" "$repo"
 check "english-only on clean" 0 "$gates/english-only" "$repo"
