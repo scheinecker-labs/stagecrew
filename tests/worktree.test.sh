@@ -61,14 +61,18 @@ in_run() { env STAGECREW_TMP_DIR="$run_dir" "$worktree" "$@"; }
 
 run "create" 0 in_run create "$checkout" 7 --branch feature/demo-7
 expect "create" '[.branch, .base, .reused]' '["feature/demo-7","origin/dev",false]'
+expect "create: printed keys" 'keys' '["base","branch","reused","worktree_path"]'
+[ "$(jq -r .base_ref "$run_dir/worktree.json" 2>&1)" = origin/dev ] || fail "create: the record has no base_ref origin/dev"
 path=$(jq -r .worktree_path <<<"$out" 2>/dev/null) || path=''
 [[ $path == "$run_dir"/* ]] || fail "create: worktree_path '$path' is not in the run's tmp dir"
 [ "$(git -C "$path" symbolic-ref --short HEAD 2>&1)" = feature/demo-7 ] || fail "create: HEAD is not feature/demo-7"
 [ "$(git -C "$path" rev-parse HEAD 2>&1)" = "$dev_tip" ] || fail "create: not cut from dev"
 run "second create in the same run" 2 in_run create "$checkout" 8 --branch feature/other-8
 
+# AC: a branch made by create whose tip is an ancestor of the base is deleted.
 run "cleanup" 0 in_run cleanup
 expect "cleanup" '[.removed, .branch_deleted]' '[true,true]'
+! git -C "$checkout" show-ref --verify --quiet refs/heads/feature/demo-7 || fail "cleanup: feature/demo-7 is still there"
 [ ! -e "$path" ] || fail "cleanup: $path still exists"
 ! registered "$path" || fail "cleanup: $path still registered"
 [ -d "$work/preexisting" ] && registered "$work/preexisting" || fail "cleanup: the pre-existing worktree is gone"
@@ -196,9 +200,100 @@ run "pre-existing local branch" 0 in_run create "$checkout" 12 --branch feature/
 run "cleanup of a pre-existing branch" 0 in_run cleanup
 expect "cleanup of a pre-existing branch" '[.removed, .branch_deleted]' '[true,false]'
 git -C "$checkout" show-ref --verify --quiet refs/heads/feature/pre-12 || fail "cleanup: the pre-existing feature/pre-12 is gone"
+# AC: a branch create reused is kept by --merged at its own tip as well.
+run "reuse of a pre-existing branch" 0 in_run create "$checkout" 12 --branch feature/pre-12
+run "cleanup --merged of a pre-existing branch" 0 in_run cleanup --merged "$(git -C "$checkout" rev-parse feature/pre-12)"
+expect "cleanup --merged of a pre-existing branch" .branch_deleted false
+git -C "$checkout" show-ref --verify --quiet refs/heads/feature/pre-12 || fail "cleanup --merged: feature/pre-12 is gone"
+
+# Usage: made_branch <issue> <branch>; create makes <branch>, which gets one commit pushed with
+# git push -u, so it has an upstream; sets $path and $tip.
+made_branch() {
+  run "create $2" 0 in_run create "$checkout" "$1" --branch "$2"
+  path=$run_dir/worktree-$1
+  git -C "$path" commit --quiet --allow-empty -m "work on $2"
+  git -C "$path" push --quiet -u origin "$2" 2>/dev/null
+  tip=$(git -C "$path" rev-parse HEAD)
+}
+
+# Usage: branch_kept <name> <branch>; the last cleanup removed the worktree and kept <branch>.
+branch_kept() {
+  expect "$1" '[.removed, .branch_deleted]' '[true,false]'
+  git -C "$checkout" show-ref --verify --quiet "refs/heads/$2" || fail "$1: $2 is gone"
+}
+
+# AC: a pushed branch with an upstream that never reached the base stays.
+made_branch 16 feature/pushed-16
+run "cleanup of a pushed branch" 0 in_run cleanup
+branch_kept "cleanup of a pushed branch" feature/pushed-16
+
+# AC: --merged deletes a branch not in the base only at its own tip.
+made_branch 17 feature/squashed-17
+run "cleanup --merged another sha" 0 in_run cleanup --merged "$dev_tip"
+branch_kept "cleanup --merged another sha" feature/squashed-17
+made_branch 18 feature/squashed-18
+run "cleanup --merged its tip" 0 in_run cleanup --merged "$tip"
+expect "cleanup --merged its tip" '[.removed, .branch_deleted]' '[true,true]'
+! git -C "$checkout" show-ref --verify --quiet refs/heads/feature/squashed-18 || fail "cleanup --merged its tip: the branch is still there"
+# A branch pushed without -u has no upstream, and its tip is not in the checkout's HEAD.
+branch=feature/no-upstream-21
+run "create $branch" 0 in_run create "$checkout" 21 --branch "$branch"
+git -C "$run_dir/worktree-21" commit --quiet --allow-empty -m "work on $branch"
+git -C "$run_dir/worktree-21" push --quiet origin "$branch" 2>/dev/null
+tip=$(git -C "$run_dir/worktree-21" rev-parse HEAD)
+! git -C "$checkout" rev-parse --verify --quiet "$branch@{upstream}" >/dev/null 2>&1 || fail "fixture: $branch has an upstream"
+run "cleanup --merged a branch without upstream" 0 in_run cleanup --merged "$tip"
+expect "cleanup --merged a branch without upstream" .branch_deleted true
+
+# AC: a record without base_ref, or a base_ref the fetch cannot reach, keeps a branch in the base.
+for form in no-base-ref unreachable-base-ref; do
+  run "create for a record with $form" 0 in_run create "$checkout" 19 --branch "feature/$form-19"
+  case $form in
+    no-base-ref) edit='del(.base_ref)' ;;
+    unreachable-base-ref) edit='.base_ref = "origin/missing"' ;;
+  esac
+  jq "$edit" "$run_dir/worktree.json" >"$work/record.json"
+  mv -f "$work/record.json" "$run_dir/worktree.json"
+  run "cleanup of a record with $form" 0 in_run cleanup
+  branch_kept "cleanup of a record with $form" "feature/$form-19"
+done
+# AC: a record without base_ref keeps the branch under --merged at its tip as well.
+branch=feature/no-base-ref-merged-22
+run "create for a record without base_ref" 0 in_run create "$checkout" 22 --branch "$branch"
+jq 'del(.base_ref)' "$run_dir/worktree.json" >"$work/record.json"
+mv -f "$work/record.json" "$run_dir/worktree.json"
+run "cleanup --merged of a record without base_ref" 0 in_run cleanup --merged "$(git -C "$checkout" rev-parse "$branch")"
+branch_kept "cleanup --merged of a record without base_ref" "$branch"
+
+# A failed fetch keeps the branch even while a stale local tracking ref of base_ref holds its tip:
+# base_ref names a branch deleted in the origin directly, so the checkout still has its ref.
+branch=feature/gone-base-23 gone=base-gone-23
+run "create for a base_ref deleted in the origin" 0 in_run create "$checkout" 23 --branch "$branch"
+git -C "$checkout" push --quiet origin "refs/heads/$branch:refs/heads/$gone"
+git -C "$checkout" fetch --quiet origin "+refs/heads/$gone:refs/remotes/origin/$gone"
+git -C "$work/origin.git" update-ref -d "refs/heads/$gone"
+jq --arg b "origin/$gone" '.base_ref = $b' "$run_dir/worktree.json" >"$work/record.json"
+mv -f "$work/record.json" "$run_dir/worktree.json"
+git -C "$checkout" merge-base --is-ancestor "$branch" "refs/remotes/origin/$gone" \
+  || fail "fixture: the local origin/$gone does not hold the tip of $branch"
+run "cleanup with a base_ref deleted in the origin" 0 in_run cleanup
+branch_kept "cleanup with a base_ref deleted in the origin" "$branch"
+
+# The base is fetched at cleanup: a branch that reached the remote base after create is deleted.
+made_branch 20 feature/landed-20
+scratch=$work/scratch-landed
+git clone --quiet --branch dev "$work/origin.git" "$scratch"
+git -C "$scratch" push --quiet origin "origin/feature/landed-20:refs/heads/dev"
+! git -C "$checkout" merge-base --is-ancestor "$tip" origin/dev || fail "fixture: the local origin/dev already holds $tip"
+run "cleanup of a branch the base reached" 0 in_run cleanup
+expect "cleanup of a branch the base reached" .branch_deleted true
 
 run "no tmp dir" 3 env -u STAGECREW_TMP_DIR "$worktree" cleanup
 run "usage" 3 in_run create "$checkout" 7
+for args in "--merged" "--merged ${dev_tip:0:12}" "--merged ${dev_tip^^}" "--other $dev_tip"; do
+  read -ra words <<<"$args"
+  run "cleanup $args" 3 in_run cleanup "${words[@]}"
+done
 
 [ "$failures" -eq 0 ] && echo "worktree: all passed"
 exit $((failures > 0))

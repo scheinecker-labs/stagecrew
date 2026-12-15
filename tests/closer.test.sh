@@ -5,10 +5,21 @@
 # Exit: 0 all passed, 1 a case failed.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-closer=$root/scripts/closer
 run_state=$root/scripts/run-state
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# The closer runs from a plugin tree of links to the real one, whose scripts/worktree logs its
+# arguments to $GH_STUB_DIR/worktree-calls and then runs the real script.
+plugin=$work/plugin
+mkdir -p "$plugin/scripts"
+ln -s "$root/skills" "$plugin/skills"
+for script in "$root"/scripts/*; do
+  [ "${script##*/}" = worktree ] || ln -s "$script" "$plugin/scripts/"
+done
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$GH_STUB_DIR/worktree-calls"\nexec %q "$@"\n' \
+  "$root/scripts/worktree" >"$plugin/scripts/worktree"
+chmod +x "$plugin/scripts/worktree"
+closer=$plugin/scripts/closer
 export PATH="$root/tests/stubs:$PATH"
 # Above the cap: a check left pending ends the run at once instead of sleeping.
 export STAGECREW_POLL_S=$((24 * 60 * 60))
@@ -117,6 +128,9 @@ called "merged: remote branch deleted" "^api -X DELETE repos/$repo/git/refs/head
 expect "merged: branch note" '.notes | index("branch: deleted") != null' true
 grep -qF "## [claim:released] $agent" "$GH_STUB_DIR/issue.json" || fail "merged: the claim was not released"
 [ ! -e "$tmp/worktree.json" ] || fail "merged: worktree cleanup did not run"
+# AC: the cleanup after the merge names the head it merged.
+[ "$(cat "$GH_STUB_DIR/worktree-calls" 2>&1)" = "cleanup --merged $head" ] \
+  || fail "merged: worktree call is not 'cleanup --merged $head': $(cat "$GH_STUB_DIR/worktree-calls" 2>&1)"
 commented merged merged
 gate_line=$(calls | grep -n "issues/$pr/timeline" | head -1 | cut -d: -f1)
 merge_line=$(calls | grep -nE "$merge_call" | head -1 | cut -d: -f1)

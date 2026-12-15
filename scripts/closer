@@ -2,9 +2,9 @@
 # Usage: scripts/closer <repo> <issue> <pr> --run <run.json> --config <config.json>
 # Waits for CI on the PR head, checks the run's deferred criteria, runs scripts/merge-gate,
 #   squash-merges, closes the issue, deletes the remote branch, runs deploy_command, releases the
-#   claim and runs scripts/worktree cleanup. Posts "## [stage:closer] <verdict>" ending with the
-#   scripts/audit-line line and prints {verdict, exit, cause, pr, head, notes}. STAGECREW_POLL_S
-#   sets the seconds between CI reads.
+#   claim and runs scripts/worktree cleanup --merged <head>. Posts "## [stage:closer] <verdict>"
+#   ending with the scripts/audit-line line and prints {verdict, exit, cause, pr, head, notes}.
+#   STAGECREW_POLL_S sets the seconds between CI reads.
 # Exit: 0 merged; 2 CI pending at ci_poll_cap_min; 3 unavailable; 4 merge gate refused; 5 a deferred
 #   criterion does not hold; 6 CI failed.
 set -euo pipefail
@@ -165,6 +165,6 @@ release_claim() {
   id=$(STAGECREW_TMP_DIR=$tmp_dir "$here/claim-id") && "$here/claim" release "$slug" "$issue" --agent-id "$id" --reason "merged with PR #$pr"
 }
 step "claim released" release_claim
-step "worktree cleanup" env STAGECREW_TMP_DIR="$tmp_dir" "$here/worktree" cleanup
+step "worktree cleanup" env STAGECREW_TMP_DIR="$tmp_dir" "$here/worktree" cleanup --merged "$head"
 [ "${#broken[@]}" -eq 0 ] || finish 3 "merged, but failed after the merge: $(IFS=,; echo "${broken[*]}")"
 finish 0 merged
