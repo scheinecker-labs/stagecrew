@@ -24,8 +24,9 @@ You describe a change as an issue; stagecrew builds it, checks it and merges it.
 
 With stagecrew you work at the two ends of a change. At the start you are the client: before an
 issue exists, you bring the idea, and `/create-issue` turns it into a specified issue together
-with you. At the end you are the acceptor: you accept the finished change, and in the end the
-finished system.
+with you. At the end you are the acceptor: you accept the result, that is what the loop has
+merged, and in the end the finished system. Where a repository wants it, you approve a merge
+yourself with the approval label.
 
 Everything in between is handed to AI agents. You become the orchestrator, and your time goes to
 what people do better: keeping the whole in view, giving the ideas, accepting the result.
@@ -69,8 +70,9 @@ it, and whether a script decides or a stage's brief asks for it.
 total, and the loop hands that report to the Critic, which judges it
 (`skills/work-issue/stages/critic.md`). It is a report, not a gate: no ratio blocks a merge on its
 own. It reads shell, Python, JavaScript, TypeScript and Go files. This repository holds its own
-scripts to a limit in CI: `tests/gates/comment-ratio` fails when comment lines exceed 15 percent
-of all lines in `scripts/` and `hooks/` together.
+scripts to a limit in CI: `tests/gates/comment-ratio` fails when the comment lines (the shebang
+excluded) exceed 15 percent of the non-blank lines of the scripts in `scripts/` and `hooks/`
+together.
 
 ### History in comments
 
@@ -106,8 +108,9 @@ Critic checks that each criterion is tested at the layer it names.
 ### Code longer or more complicated than the task needs
 
 No script measures this. It rests on the Critic's brief (`skills/work-issue/stages/critic.md`): no
-abstraction with a single implementation, nothing the criteria do not require, and behaviour that
-no criterion asks for is a REVISE item to remove it. The spec bounds the work from the other side:
+abstraction with a single implementation, and nothing the criteria do not require. A defect in
+behaviour the diff adds and no criterion asks for is a REVISE item to remove that behaviour, never
+to fix or extend it. The spec bounds the work from the other side:
 `/create-issue` writes an out-of-scope list into every issue (`skills/create-issue/SKILL.md`).
 
 ### Values hard-coded where a variable or a component belongs
@@ -115,7 +118,7 @@ no criterion asks for is a REVISE item to remove it. The spec bounds the work fr
 `scripts/diff-smells` lists every literal that the diff adds three times or more, with each place
 it occurs (the numbers 0 and 1 and empty strings are not counted). "No repeated or meaningful
 literal without a name" is a point of the Critic's review in `skills/work-issue/stages/critic.md`.
-Whether a value belongs in a shared component is the Critic's judgment; no script decides it.
+No script decides whether a value belongs in a shared component.
 
 ## Install
 
