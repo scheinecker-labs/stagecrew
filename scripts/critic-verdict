@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 # Usage: scripts/critic-verdict <comment-file>
-# Parses a Critic stage comment: the verdict from its "## [stage:critic] <verdict>" first line, one of
-#   the critic verdicts of skills/work-issue/config-fields.json; its one severity line,
+# Parses a Critic stage comment: the verdict from its first line, exactly "## [stage:critic] <verdict>",
+#   one of the critic verdicts of skills/work-issue/config-fields.json; its one severity line,
 #   severity: {"blocker":n,"important":n,"nit":n,"unverified":n,"deferred":n}; and its items, the list
 #   lines at the left margin under the critic_items marker heading, up to the next heading.
 #   Prints {verdict, severity, items}. The approving verdict is consistent only with no blocker and
-#   nothing unverified; deferred counts what is observable only once the pull request exists.
-# Exit: 0 parsed; 2 malformed (header, verdict or severity line), the reason on stderr; 4 inconsistent,
-#   the JSON printed and the reason on stderr; 3 unavailable (usage, jq missing, an unreadable comment
-#   or schema), one line on stderr only.
+#   nothing unverified, and only with a line "head-sha: <40-hex sha>" naming the reviewed head;
+#   deferred counts what is observable only once the pull request exists.
+# Exit: 0 parsed; 2 malformed (header, verdict or severity line), the reason on stderr; 4 inconsistent
+#   (a blocker or something unverified), the JSON printed and the reason on stderr; 5 no head-sha line,
+#   the JSON printed and the reason on stderr; when both 4 and 5 apply, 4 with both reasons on stderr;
+#   3 unavailable (usage, jq missing, an unreadable comment or schema), one line on stderr only.
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 fields=$here/../skills/work-issue/config-fields.json
 critic_stage=critic
-header="## [stage:$critic_stage]"
+header="## [stage:$critic_stage] "
+head_key=head-sha
 severity_marker='severity:'
 severity_keys='["blocker","important","nit","unverified","deferred"]'
 
@@ -26,15 +29,15 @@ schema=$(jq -ce --arg st "$critic_stage" '{items: .markers.critic_items, verdict
   || unavailable "no critic verdicts or critic_items marker in $fields"
 
 result=$(jq -n -c --rawfile body "$1" --argjson schema "$schema" --arg header "$header" \
-  --arg marker "$severity_marker" --argjson keys "$severity_keys" '
+  --arg marker "$severity_marker" --argjson keys "$severity_keys" --arg k "$head_key" '
   def trim: sub("^\\s+"; "") | sub("\\s+$"; "");
   ($schema.verdicts | keys_unsorted) as $verdicts
   | ($body | split("\n") | map(sub("\r$"; ""))) as $lines
-  | (if $lines[0] | startswith($header)
-     then $lines[0] | ltrimstr($header) | (capture("^\\s*(?<v>\\S+)").v // "") else null end) as $verdict
+  | (if $lines[0] | startswith($header) then $lines[0] | ltrimstr($header) else null end) as $verdict
   | [$lines[] | select(startswith($marker)) | ltrimstr($marker) | trim] as $sev
   | (try ($sev[0] | fromjson) catch null) as $s
-  | if $verdict == null then {error: "the first line is not \"\($header) <verdict>\""}
+  | if $verdict == null then {error: "the first line is not \"\($header)<verdict>\""}
+    elif ($verdict | test("\\s")) then {error: "the first line is not exactly \"\($header)<verdict>\""}
     elif ($verdicts | index($verdict)) == null then {error: "verdict \"\($verdict)\" is not one of \($verdicts | join(", "))"}
     elif ($sev | length) != 1 then {error: "expected one \"\($marker)\" line, found \($sev | length)"}
     elif ($s | type) != "object" then {error: "the severity line is not a JSON object"}
@@ -44,6 +47,7 @@ result=$(jq -n -c --rawfile body "$1" --argjson schema "$schema" --arg header "$
     | (if $i == null then [] else $lines[$i + 1:] end) as $after
     | ($after | map(test("^#{1,6}\\s")) | index(true) // ($after | length)) as $stop
     | {verdict: $verdict, severity: $s, approved: ($schema.verdicts[$verdict] == "next"),
+       has_head: any($lines[]; test("^\($k): [0-9a-f]{40}$")),
        items: [$after[:$stop][] | capture("^(?:[-*]|[0-9]+\\.)\\s+(?:\\[[ xX]\\]\\s+)?(?<t>.*\\S)").t]}
     end' 2>/dev/null) || unavailable "cannot parse $1"
 if jq -e '.error' <<<"$result" >/dev/null; then
@@ -51,7 +55,13 @@ if jq -e '.error' <<<"$result" >/dev/null; then
   exit 2
 fi
 jq -c '{verdict, severity, items}' <<<"$result"
+rc=0
 if jq -e '.approved and (.severity.blocker > 0 or .severity.unverified > 0)' <<<"$result" >/dev/null; then
   echo "critic-verdict: inconsistent: $(jq -r '"\(.verdict) with blocker \(.severity.blocker), unverified \(.severity.unverified)"' <<<"$result")" >&2
-  exit 4
+  rc=4
 fi
+if jq -e '.approved and (.has_head | not)' <<<"$result" >/dev/null; then
+  echo "critic-verdict: no head-sha: $(jq -r .verdict <<<"$result") has no line \"$head_key: <40-hex sha>\"" >&2
+  [ "$rc" -ne 0 ] || rc=5
+fi
+exit "$rc"
