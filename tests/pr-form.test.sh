@@ -68,7 +68,8 @@ has "no co-authors" "Closes #$issue"
 lacks "no co-authors" "Co-authored-by"
 has "no co-authors: summary" "- Round 1: Adds the form."
 has "no co-authors: tester verdict" "Tester verdict: PASS (round 1)."
-has "no co-authors: tester detail" "| smoke_test | pass | pass |"
+# AC: a detail that is not JSON appears unchanged inside a code fence.
+has "no co-authors: tester detail fenced" $'\n```\n## [stage:tester] PASS\n| smoke_test | pass | pass |\n```'
 grep -qx "Closes #$issue" <<<"$out" || fail "no co-authors: the closing line is not a line of its own"
 
 run "configured co-author" 0 "$form" "$with_co" "$issue" --run "$one"
@@ -85,6 +86,28 @@ has "two rounds: first summary" "- Round 1: First try."
 has "two rounds: no summary" "- Round 2: no summary recorded"
 has "two rounds: the latest tester verdict" "Tester verdict: PASS (round 2)."
 lacks "two rounds: no stale detail" "command fails"
+
+# A scripts/tester output: one command, two layers, the first with a revert run, and one finding.
+evidence=$(jq -nc '{verdict: "FAIL",
+  commands: [{name: "syntax_check", base_exit: 0, branch_exit: 0, seconds: 2}],
+  rules: [],
+  layers: [{name: "unit", base_exit: 0, branch_exit: 0, base_count: 40, branch_count: 42, seconds: 30,
+             revert: {ran: true, reason: null, exit: 1}},
+           {name: "integration", base_exit: 0, branch_exit: 1, base_count: null, branch_count: 7, seconds: 90,
+             revert: {ran: false, reason: "integration fails on the branch", exit: null}}],
+  findings: [{verdict: "FAIL", class: "command-fails", command: "integration"}]}')
+json=$(new_run json validator:GO "implementer:PASS:$summary_marker Adds the form.\n" "tester:FAIL:$evidence\n")
+# AC: a Tester detail of one command, two layers and one finding is a Markdown table holding both
+# layers and the line FAIL <command>: <class>, and no line starts with {.
+run "tester evidence" 0 "$form" "$plain" "$issue" --run "$json"
+has "tester evidence: verdict" "Verdict: FAIL."
+has "tester evidence: command row" "| \`syntax_check\` | pass | pass | 2 |"
+has "tester evidence: layer header" "| layer | base | branch | base count | branch count | revert |"
+has "tester evidence: unit row" "| \`unit\` | pass | pass | 40 | 42 | exit 1 |"
+has "tester evidence: integration row" "| \`integration\` | pass | exit 1 | unknown | 7 | integration fails on the branch |"
+grep -qx "FAIL integration: command-fails" <<<"$out" || fail "tester evidence: no finding line: $out"
+! grep -q '^{' <<<"$out" || fail "tester evidence: a line starts with {: $out"
+lacks "tester evidence: no code fence" '```'
 
 no_tester=$(new_run no-tester validator:GO "implementer:PASS:$summary_marker Only code.\n")
 run "no tester verdict" 3 "$form" "$plain" "$issue" --run "$no_tester"

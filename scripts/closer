@@ -2,9 +2,11 @@
 # Usage: scripts/closer <repo> <issue> <pr> --run <run.json> --config <config.json>
 # Waits for CI on the PR head, checks the run's deferred criteria, runs scripts/merge-gate,
 #   squash-merges, closes the issue, deletes the remote branch, runs deploy_command, releases the
-#   claim and runs scripts/worktree cleanup --merged <head>. Posts "## [stage:closer] <verdict>",
-#   its text passed through scripts/outbound-check --redact, ending with the scripts/audit-line line
-#   and prints {verdict, exit, cause, pr, head, notes, outbound_removed}.
+#   claim, runs scripts/worktree cleanup --merged <head> and, when every step after the merge
+#   succeeded, removes the run's temporary directory, the directory of <run.json>; on every other
+#   end it stays. Posts "## [stage:closer] <verdict>", its text passed through scripts/outbound-check
+#   --redact, ending with the scripts/audit-line line, and prints {verdict, exit, cause, pr, head,
+#   notes, outbound_removed}.
 #   STAGECREW_POLL_S sets the seconds between CI reads.
 # Exit: 0 merged; 2 CI pending at ci_poll_cap_min; 3 unavailable; 4 merge gate refused; 5 a deferred
 #   criterion does not hold; 6 CI failed.
@@ -182,5 +184,7 @@ release_claim() {
 }
 step "claim released" release_claim
 step "worktree cleanup" env STAGECREW_TMP_DIR="$tmp_dir" "$here/worktree" cleanup --merged "$head"
+# The worktree lies inside the temporary directory: a kept one must not go with it.
+[ "${#broken[@]}" -gt 0 ] || step "temporary directory removed" rm -rf -- "$tmp_dir"
 [ "${#broken[@]}" -eq 0 ] || finish 3 "merged, but failed after the merge: $(IFS=,; echo "${broken[*]}")"
 finish 0 merged

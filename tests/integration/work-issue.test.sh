@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Usage: tests/work-issue.test.sh
+# Usage: tests/integration/work-issue.test.sh
 # Drives fixture issues through the sequence of skills/work-issue/SKILL.md against tests/stubs/gh and
 # a git repository built at runtime. Dispatched stages answer with stubbed comments; the Tester and
 # the Closer run as scripts. Also checks the size and the fixed sentences of SKILL.md and preflight.md.
 # Exit: 0 all passed, 1 a case failed.
 set -euo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 scripts=$root/scripts
 skill=$root/skills/work-issue/SKILL.md
 preflight=$root/skills/work-issue/preflight.md
@@ -129,25 +129,25 @@ stage_comment() {
 }
 
 # Usage: smells; runs scripts/diff-smells on the worktree against $smells_base, origin/<pr_base> when
-# empty, and leaves what the Critic's brief gets in $tmp/smells.md.
+# empty, and leaves what the Critic's brief gets in $keep/smells.md.
 smells() {
   local rc=0 base=${smells_base:-origin/$(jq -r .standards.pr_base "$config")}
-  "$scripts/diff-smells" "$worktree" "$base" HEAD >"$tmp/smells.md" 2>"$tmp/smells.err" || rc=$?
+  "$scripts/diff-smells" "$worktree" "$base" HEAD >"$keep/smells.md" 2>"$keep/smells.err" || rc=$?
   case $rc in
     0) ;;
-    3) printf '%s%s\n' "$smells_unavailable" "$(<"$tmp/smells.err")" >"$tmp/smells.md" ;;
-    *) fail "$name: diff-smells exit $rc: $(<"$tmp/smells.err")"; return 1 ;;
+    3) printf '%s%s\n' "$smells_unavailable" "$(<"$keep/smells.err")" >"$keep/smells.md" ;;
+    *) fail "$name: diff-smells exit $rc: $(<"$keep/smells.err")"; return 1 ;;
   esac
 }
 
 # Usage: spec_check; runs scripts/spec-check on the issue before the Validator. Exit 2 posts the gaps
 # and records the Validator's STOP, setting spec_gaps; exit 3 leaves the line for the brief in
-# $tmp/spec-check.md.
+# $keep/spec-check.md.
 spec_check() {
   local rc=0
   spec_gaps=0
-  rm -f "$tmp/spec-check.md"
-  "$scripts/spec-check" "$worktree" --issue "$repo" "$issue" >"$tmp/spec-check.json" 2>"$tmp/spec-check.err" || rc=$?
+  rm -f "$keep/spec-check.md"
+  "$scripts/spec-check" "$worktree" --issue "$repo" "$issue" >"$keep/spec-check.json" 2>"$keep/spec-check.err" || rc=$?
   case $rc in
     0) ;;
     2)
@@ -155,11 +155,11 @@ spec_check() {
       { printf '%s\n\n' "$gaps_heading"
         jq -r '.gaps[] | "- \(.section), line \(.line // "none"): \(.problem)"
           + if .proposals == [] then "" else "; proposals: \(.proposals | map("`\(.)`") | join(", "))" end' \
-          "$tmp/spec-check.json"; } >"$tmp/gaps.md"
-      gh issue comment "$issue" --repo "$repo" --body "$(<"$tmp/gaps.md")"
-      run "$name: record spec-check" 0 "$scripts/run-state" record validator STOP --detail-file "$tmp/spec-check.json" ;;
-    3) printf '%s%s\n' "$spec_unavailable" "$(<"$tmp/spec-check.err")" >"$tmp/spec-check.md" ;;
-    *) fail "$name: spec-check exit $rc: $(<"$tmp/spec-check.err")"; return 1 ;;
+          "$keep/spec-check.json"; } >"$keep/gaps.md"
+      gh issue comment "$issue" --repo "$repo" --body "$(<"$keep/gaps.md")"
+      run "$name: record spec-check" 0 "$scripts/run-state" record validator STOP --detail-file "$keep/spec-check.json" ;;
+    3) printf '%s%s\n' "$spec_unavailable" "$(<"$keep/spec-check.err")" >"$keep/spec-check.md" ;;
+    *) fail "$name: spec-check exit $rc: $(<"$keep/spec-check.err")"; return 1 ;;
   esac
 }
 
@@ -168,20 +168,22 @@ spec_check() {
 dispatch() {
   local stage model effort want next verdict comment
   stage=$(jq -r .stage <<<"$step") model=$(jq -r .model <<<"$step") effort=$(jq -r .effort <<<"$step")
-  comment=$tmp/$stage.md
+  comment=$keep/$stage.md
   dispatches=$((dispatches + 1))
   want=$(jq -r --arg s "$stage" '"\(.stages[$s].model) \(.stages[$s].effort // "default")"' "$config")
   [ "$model $effort" = "$want" ] || fail "$name: dispatch of $stage with model and effort '$model $effort', want '$want'"
   local appended=()
-  if [ "$stage" = implementer ] && [ -f "$tmp/sent-back.md" ]; then appended=(--append-file "$tmp/sent-back.md"); fi
-  if [ "$stage" = critic ]; then smells || return 1; appended=(--append-file "$tmp/smells.md"); fi
-  if [ "$stage" = validator ] && [ -f "$tmp/spec-check.md" ]; then appended=(--append-file "$tmp/spec-check.md"); fi
+  if [ "$stage" = implementer ] && [ -f "$keep/sent-back.md" ]; then appended=(--append-file "$keep/sent-back.md"); fi
+  if [ "$stage" = critic ]; then smells || return 1; appended=(--append-file "$keep/smells.md"); fi
+  if [ "$stage" = validator ] && [ -f "$keep/spec-check.md" ]; then appended=(--append-file "$keep/spec-check.md"); fi
   run "$name: render-brief $stage" 0 "$scripts/render-brief" --stage "$stage" --run "$state" --config "$config" \
     --out "$tmp/briefs" --set slug="$repo" --set branch="$run_branch" --set worktree="$worktree" \
     "${appended[@]+"${appended[@]}"}" || return 1
   [ "$(jq -r '"\(.model) \(.effort)"' <<<"$out")" = "$model $effort" ] || fail "$name: render-brief $stage: $out"
   [ -s "$(jq -r .path <<<"$out")" ] || fail "$name: no brief for $stage at $out"
-  briefs+=("$(jq -r .path <<<"$out")")
+  # A copy outlives the temporary directory the Closer removes.
+  cp "$(jq -r .path <<<"$out")" "$keep/brief-${#briefs[@]}.md"
+  briefs+=("$keep/brief-${#briefs[@]}.md")
   next=${queue[0]:-none}
   queue=("${queue[@]:1}")
   [ "${next%%:*}" = "$stage" ] || { fail "$name: dispatched $stage, the next stubbed verdict is $next"; return 1; }
@@ -193,13 +195,13 @@ dispatch() {
   if [ "$stage" = critic ]; then
     run "$name: critic-verdict" 0 "$scripts/critic-verdict" "$comment" || return 1
     verdict=$(jq -r .verdict <<<"$out")
-    : >"$tmp/deferred"
-    run "$name: record critic" 0 "$scripts/run-state" record critic "$verdict" --deferred-file "$tmp/deferred" || return 1
+    : >"$keep/deferred"
+    run "$name: record critic" 0 "$scripts/run-state" record critic "$verdict" --deferred-file "$keep/deferred" || return 1
   else
     run "$name: record $stage" 0 "$scripts/run-state" record "$stage" "$verdict" --detail-file "$comment" || return 1
   fi
   if [ "$(jq -r --arg s "$stage" --arg v "$verdict" '.loop.verdicts[$s][$v]' "$fields")" = revise ]; then
-    cp -f "$comment" "$tmp/sent-back.md"
+    cp -f "$comment" "$keep/sent-back.md"
   fi
 }
 
@@ -209,8 +211,8 @@ script_stage() {
   stage=$(jq -r .stage <<<"$step")
   case $stage in
     tester)
-      "$scripts/tester" "$worktree" --run "$state" --config "$config" >"$tmp/tester.json" 2>"$tmp/tester.err" || rc=$?
-      run "$name: record tester" 0 "$scripts/run-state" record tester "${tester_verdicts[$rc]}" --detail-file "$tmp/tester.json" ;;
+      "$scripts/tester" "$worktree" --run "$state" --config "$config" >"$keep/tester.json" 2>"$keep/tester.err" || rc=$?
+      run "$name: record tester" 0 "$scripts/run-state" record tester "${tester_verdicts[$rc]}" --detail-file "$keep/tester.json" ;;
     closer)
       run "$name: pr-form" 0 "$scripts/pr-form" "$checkout" "$issue" --run "$state" || return 1
       printf '%s\n' "$out" >"$tmp/pr-body.md"
@@ -221,8 +223,13 @@ script_stage() {
       else
         gh api -X PATCH "repos/$repo/pulls/$number" -F body=@"$tmp/pr-body.md"
       fi
-      "$scripts/closer" "$repo" "$issue" "$number" --run "$state" --config "$config" >"$tmp/closer.json" 2>"$tmp/closer.err" || rc=$?
-      run "$name: record closer" 0 "$scripts/run-state" record closer "$(jq -r .verdict "$tmp/closer.json")" ;;
+      "$scripts/closer" "$repo" "$issue" "$number" --run "$state" --config "$config" >"$keep/closer.json" 2>"$keep/closer.err" || rc=$?
+      if [ "$(jq -r .verdict "$keep/closer.json")" = merged ]; then
+        merged=1
+        [ ! -e "$tmp" ] || fail "$name: the temporary directory $tmp is still there after merged"
+      else
+        run "$name: record closer" 0 "$scripts/run-state" record closer "$(jq -r .verdict "$keep/closer.json")"
+      fi ;;
     *) fail "$name: no script for $stage"; return 1 ;;
   esac
 }
@@ -233,14 +240,14 @@ replay() {
   local pair stage verdict comment pairs=(validator:GO implementer:PASS)
   [ "$1" = critic ] || pairs+=(tester:PASS critic:APPROVE)
   for pair in "${pairs[@]}"; do
-    stage=${pair%%:*} verdict=${pair#*:} comment=$tmp/replay-${pair%%:*}.md
+    stage=${pair%%:*} verdict=${pair#*:} comment=$keep/replay-${pair%%:*}.md
     jq -r --arg h "## [stage:$stage] $verdict" '[.comments[].body | select(split("\n")[0] == $h)] | last // empty' \
       "$GH_STUB_DIR/issue.json" >"$comment"
     [ -s "$comment" ] || { fail "$name: no $pair comment to replay"; return 1; }
     if [ "$stage" = critic ]; then
       run "$name: critic-verdict" 0 "$scripts/critic-verdict" "$comment" || return 1
-      : >"$tmp/deferred"
-      run "$name: replay critic" 0 "$scripts/run-state" record critic "$(jq -r .verdict <<<"$out")" --deferred-file "$tmp/deferred" || return 1
+      : >"$keep/deferred"
+      run "$name: replay critic" 0 "$scripts/run-state" record critic "$(jq -r .verdict <<<"$out")" --deferred-file "$keep/deferred" || return 1
     else
       run "$name: replay $stage" 0 "$scripts/run-state" record "$stage" "$verdict" --detail-file "$comment" || return 1
     fi
@@ -271,12 +278,15 @@ open_pr() {
 }
 
 # Usage: drive <name> <stage:verdict>...; the sequence of SKILL.md on a new fixture, answering each
-# dispatched stage with the next stubbed verdict. Leaves the actions taken in $actions.
+# dispatched stage with the next stubbed verdict. Leaves the actions taken in $actions, the last
+# round in $round, and the driver's own files, brief copies among them, in $keep.
 drive() {
   name=$1
   shift
-  queue=("$@") actions=() briefs=()
+  queue=("$@") actions=() briefs=() merged=0
   fixture "$name"
+  keep=$work/$name/keep
+  mkdir -p "$keep"
   "$prepare"
   run "$name: preflight-probe" 0 "$scripts/preflight-probe" || return 1
   export STAGECREW_TMP_DIR
@@ -309,7 +319,7 @@ drive() {
     steps=$((steps + 1))
     [ "$steps" -le "$max_steps" ] || { fail "$name: no end after $max_steps steps"; return 1; }
     run "$name: next-step" 0 "$scripts/next-step" "$state" || return 1
-    step=$out action=$(jq -r .action <<<"$out")
+    step=$out action=$(jq -r .action <<<"$out") round=$(jq .round "$state")
     case $action in
       dispatch)
         if [ "$(jq -r .stage <<<"$step")" = validator ]; then
@@ -320,6 +330,7 @@ drive() {
       script) actions+=("script $(jq -r .stage <<<"$step")"); script_stage || return 1 ;;
       *) break ;;
     esac
+    [ "$merged" -eq 0 ] || { actions+=("done closer: merged"); return 0; }
   done
   actions+=("$(jq -r '"\(.action) \(.stage): \(.reason)"' <<<"$step")")
   [ "$action" != done ] || return 0
@@ -353,14 +364,14 @@ claimed_and_removed() {
 dispatches=0
 drive happy validator:GO implementer:PASS critic:APPROVE || fail "happy: the drive ended early"
 expect_actions "dispatch validator" "dispatch implementer" "script tester" "dispatch critic" "script closer" \
-  "done closer: closer merged"
+  "done closer: merged"
 [ "$(release_count)" -eq 1 ] || fail "happy: $(release_count) claim releases, want the Closer's one: $(releases)"
 [[ $(releases) == *"merged with PR #$pr"* ]] || fail "happy: the release is not the Closer's: $(releases)"
 claimed_and_removed
 calls | grep -q '^pr create' || fail "happy: no PR was opened: $(calls)"
-jq -e '.verdict == "PASS"' "$tmp/tester.json" >/dev/null || fail "happy: tester: $(cat "$tmp/tester.json" "$tmp/tester.err")"
+jq -e '.verdict == "PASS"' "$keep/tester.json" >/dev/null || fail "happy: tester: $(cat "$keep/tester.json" "$keep/tester.err")"
 jq -e --arg r "$held_rule" '[.rules[] | {rule, base_exit, branch_exit}] == [{rule: $r, base_exit: 0, branch_exit: 0}]' \
-  "$tmp/tester.json" >/dev/null || fail "happy: tester rules: $(jq -c .rules "$tmp/tester.json")"
+  "$keep/tester.json" >/dev/null || fail "happy: tester rules: $(jq -c .rules "$keep/tester.json")"
 for line in "| $held_rule | pass | pass | held |" "not checked by script: $judged_rule ($judged_reason)"; do
   jq -e --arg l "$line" 'any(.comments[].body; startswith("## [stage:tester]") and any(split("\n")[]; . == $l))' \
     "$GH_STUB_DIR/issue.json" >/dev/null || fail "happy: the tester comment lacks the line: $line"
@@ -369,19 +380,19 @@ for rule in "$held_rule" "$judged_rule"; do
   grep -qF -- "$rule" "${briefs[1]}" || fail "happy: the implementer brief lacks the rule: $rule"
 done
 [ "${#queue[@]}" -eq 0 ] || fail "happy: stubbed verdicts left over: ${queue[*]}"
-jq -e 'has("findings") and has("ratio") and has("skipped")' "$tmp/smells.md" >/dev/null \
-  || fail "happy: diff-smells printed no report: $(cat "$tmp/smells.md" "$tmp/smells.err")"
-[[ $(<"${briefs[2]}") == *"$(<"$tmp/smells.md")" ]] || fail "happy: the critic brief lacks the diff-smells report"
-jq -e '.gaps == []' "$tmp/spec-check.json" >/dev/null || fail "happy: spec-check before the Validator: $(cat "$tmp/spec-check.json" "$tmp/spec-check.err")"
+jq -e 'has("findings") and has("ratio") and has("skipped")' "$keep/smells.md" >/dev/null \
+  || fail "happy: diff-smells printed no report: $(cat "$keep/smells.md" "$keep/smells.err")"
+[[ $(<"${briefs[2]}") == *"$(<"$keep/smells.md")" ]] || fail "happy: the critic brief lacks the diff-smells report"
+jq -e '.gaps == []' "$keep/spec-check.json" >/dev/null || fail "happy: spec-check before the Validator: $(cat "$keep/spec-check.json" "$keep/spec-check.err")"
 
 smells_base=origin/missing-base
 drive smells-unavailable validator:GO implementer:PASS critic:APPROVE || fail "smells-unavailable: the drive ended early"
 smells_base=''
 expect_actions "dispatch validator" "dispatch implementer" "script tester" "dispatch critic" "script closer" \
-  "done closer: closer merged"
-[[ $(<"$tmp/smells.err") == 'diff-smells: unavailable: '* ]] || fail "smells-unavailable: stderr $(<"$tmp/smells.err")"
-grep -qxF "$smells_unavailable$(<"$tmp/smells.err")" "${briefs[2]}" \
-  || fail "smells-unavailable: the critic brief lacks the line $smells_unavailable$(<"$tmp/smells.err")"
+  "done closer: merged"
+[[ $(<"$keep/smells.err") == 'diff-smells: unavailable: '* ]] || fail "smells-unavailable: stderr $(<"$keep/smells.err")"
+grep -qxF "$smells_unavailable$(<"$keep/smells.err")" "${briefs[2]}" \
+  || fail "smells-unavailable: the critic brief lacks the line $smells_unavailable$(<"$keep/smells.err")"
 ! grep -qF '"findings"' "${briefs[2]}" || fail "smells-unavailable: the critic brief carries a report"
 
 drive validator-stop validator:STOP || fail "validator-stop: the drive ended early"
@@ -407,9 +418,9 @@ issue_body=''
 drive spec-check-unavailable validator:STOP || fail "spec-check-unavailable: the drive ended early"
 issue_body=$clean_body
 expect_actions "dispatch validator" "stop validator: validator STOP" release cleanup
-[[ $(<"$tmp/spec-check.err") == 'spec-check: unavailable: '* ]] || fail "spec-check-unavailable: stderr $(<"$tmp/spec-check.err")"
-grep -qxF "$spec_unavailable$(<"$tmp/spec-check.err")" "${briefs[0]}" \
-  || fail "spec-check-unavailable: the validator brief lacks the line $spec_unavailable$(<"$tmp/spec-check.err")"
+[[ $(<"$keep/spec-check.err") == 'spec-check: unavailable: '* ]] || fail "spec-check-unavailable: stderr $(<"$keep/spec-check.err")"
+grep -qxF "$spec_unavailable$(<"$keep/spec-check.err")" "${briefs[0]}" \
+  || fail "spec-check-unavailable: the validator brief lacks the line $spec_unavailable$(<"$keep/spec-check.err")"
 
 revise_cap=$(jq .standards.revise_cap "$config")
 round_trip=(implementer:PASS critic:REVISE)
@@ -430,14 +441,14 @@ grep -qF -- "- $critic_item" "${briefs[3]}" || fail "revise-cap: the second impl
 prepare=open_pr
 drive merge || fail "merge: the drive ended early"
 prepare=:
-expect_actions "resume #$pr merge" "script closer" "done closer: closer merged"
+expect_actions "resume #$pr merge" "script closer" "done closer: merged"
 [ "$reused" = "true $pr_branch" ] || fail "merge: the worktree's reused and branch are '$reused', want 'true $pr_branch'"
 ! calls | grep -q '^pr create' || fail "merge: a second PR was opened"
 calls | grep -qF "api -X PATCH repos/$repo/pulls/$pr" || fail "merge: the open PR's body was not refreshed"
 [ "$(release_count)" -eq 1 ] || fail "merge: $(release_count) claim releases, want the earlier run's one: $(releases)"
 ! grep -qF "## [claim] $agent" "$GH_STUB_DIR/issue.json" || fail "merge: the run claimed an issue with an open PR"
 [ ! -e "$worktree" ] || fail "merge: the worktree $worktree is still there"
-[ ! -e "$tmp/spec-check.json" ] || fail "merge: spec-check ran on the merge route"
+[ ! -e "$keep/spec-check.json" ] || fail "merge: spec-check ran on the merge route"
 
 # The earlier run's APPROVE names no head-sha: the Tester and the Critic run again on the PR branch,
 # and the Critic's REVISE goes back to the Implementer there.
@@ -445,14 +456,14 @@ prepare=open_pr pr_branch=feature/revised-$issue prior_reviewed=''
 drive critic critic:REVISE implementer:PASS critic:APPROVE || fail "critic: the drive ended early"
 prepare=:
 expect_actions "resume #$pr critic" "script tester" "dispatch critic" "dispatch implementer" "script tester" \
-  "dispatch critic" "script closer" "done closer: closer merged"
+  "dispatch critic" "script closer" "done closer: merged"
 [ "$reused" = "true $pr_branch" ] || fail "critic: the worktree's reused and branch are '$reused', want 'true $pr_branch'"
-[ "$(jq .round "$state")" -eq 2 ] || fail "critic: the run ended in round $(jq .round "$state"), want 2"
+[ "$round" -eq 2 ] || fail "critic: the run ended in round $round, want 2"
 grep -qF -- "- $critic_item" "${briefs[1]:-/dev/null}" || fail "critic: the implementer brief lacks the Critic's item"
 ! calls | grep -q '^pr create' || fail "critic: a second PR was opened"
 calls | grep -qF "api -X PATCH repos/$repo/pulls/$pr" || fail "critic: the open PR's body was not refreshed"
 ! grep -qF "## [claim] $agent" "$GH_STUB_DIR/issue.json" || fail "critic: the run claimed an issue with an open PR"
-[ ! -e "$tmp/spec-check.json" ] || fail "critic: spec-check ran on the critic route"
+[ ! -e "$keep/spec-check.json" ] || fail "critic: spec-check ran on the critic route"
 
 total=$(cat "$skill" "$preflight" | wc -c)
 [ "$total" -le "$max_total_bytes" ] || fail "SKILL.md and preflight.md: $total bytes, over $max_total_bytes"

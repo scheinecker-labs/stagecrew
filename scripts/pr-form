@@ -2,7 +2,10 @@
 # Usage: scripts/pr-form <repo-path> <issue> --run <run.json>
 # Prints the PR body of the run: the implementer summaries, the closing line for the issue, the
 #   latest Tester verdict with its recorded detail, and one Co-authored-by line per co_authors entry
-#   of <repo-path>/stagecrew.json, none when that list is empty.
+#   of <repo-path>/stagecrew.json, none when that list is empty. A detail that is a scripts/tester
+#   output ({verdict, commands, layers, findings}) is rendered as Markdown: its verdict, a table of
+#   the commands, a table of the layers, then one "FAIL <command>: <class>" line per finding; any
+#   other detail is printed unchanged inside a code fence.
 # Exit: 0 printed; 3 unavailable (usage, jq missing, config-check failing, a co_authors entry not of
 #   the form "Name <email>", a run of another issue or without a Tester verdict), one line on stderr only.
 set -euo pipefail
@@ -12,6 +15,7 @@ close_keyword=Closes
 coauthor_key=Co-authored-by
 implementer_stage=implementer
 tester_stage=tester
+finding_prefix=FAIL
 
 unavailable() { echo "pr-form: unavailable: $1" >&2; exit 3; }
 [ "$#" -eq 4 ] && [ "$3" = --run ] || unavailable "usage: pr-form <repo-path> <issue> --run <run.json>"
@@ -25,7 +29,25 @@ marker=$(jq -er '.markers.implementer_summary' "$fields" 2>/dev/null) || unavail
 [ "$(jq -r .issue "$run" 2>/dev/null)" = "$issue" ] || unavailable "$run is not the run of issue $issue"
 
 jq -er --arg marker "$marker" --arg impl "$implementer_stage" --arg tester "$tester_stage" --arg close "$close_keyword" \
-  --arg key "$coauthor_key" --argjson co "$co_authors" '
+  --arg key "$coauthor_key" --argjson co "$co_authors" --arg finding "$finding_prefix" '
+  def cell: tostring | gsub("\\|"; "\\|") | gsub("\n"; " ");
+  def side: if . == 0 then "pass" elif . == null then "none" else "exit \(.)" end;
+  def tester_output: type == "object" and (.verdict | type) == "string"
+    and all(.commands, .layers, .findings; type == "array");
+  # A fence one backtick longer than the longest run of backticks in the text, at least three.
+  def fenced: ([scan("`+") | length] | max // 0) as $n | ("`" * ([$n + 1, 3] | max)) as $f
+    | "\($f)\n\(sub("\\n+\\z"; ""))\n\($f)";
+  def evidence: (try fromjson catch null) as $d
+    | if ($d | tester_output) | not then fenced
+      else [ "Verdict: \($d.verdict).", "",
+        "| command | base | branch | seconds |", "|---|---|---|---|",
+        ($d.commands[] | "| `\(.name | cell)` | \(.base_exit | side) | \(.branch_exit | side) | \(.seconds) |"), "",
+        "| layer | base | branch | base count | branch count | revert |", "|---|---|---|---|---|---|",
+        ($d.layers[] | "| `\(.name | cell)` | \(.base_exit | side) | \(.branch_exit | side) | \(.base_count // "unknown")"
+          + " | \(.branch_count // "unknown") | \(if .revert.ran then .revert.exit | side else .revert.reason | cell end) |"),
+        (if $d.findings == [] then empty else "", ($d.findings[]
+          | "\($finding) \(.command // .rule // "criterion on line \(.line)"): \(.class)") end)
+      ] | join("\n") end;
   ([.history[] | select(.stage == $impl) | .round as $r | (.detail // "") | split("\n")
     | map(sub("\r$"; "") | select(startswith($marker)) | ltrimstr($marker) | sub("^\\s+"; ""))
     | "- Round \($r): \(first // "no summary recorded")"]) as $summaries
@@ -36,6 +58,6 @@ jq -er --arg marker "$marker" --arg impl "$implementer_stage" --arg tester "$tes
      "\($close) #\(.issue)", "",
      "## Test evidence", "",
      "Tester verdict: \($t.verdict) (round \($t.round)).",
-     (if ($t.detail // "") == "" then empty else "", ($t.detail | sub("\\s+$"; "")) end),
+     (if ($t.detail // "") == "" then empty else "", ($t.detail | evidence) end),
      (if $co == [] then empty else "", ($co[] | "\($key): \(.)") end)]
   | join("\n")' "$run" 2>/dev/null || unavailable "no Tester verdict in $run"

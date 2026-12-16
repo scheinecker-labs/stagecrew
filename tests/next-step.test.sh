@@ -35,6 +35,9 @@ expect() {
   [ "$got" = "$3" ] || fail "$1: $2 is $got, want $3"
 }
 
+# Usage: stored; leaves the stored run state in $out, for expect.
+stored() { out=$(<"$STAGECREW_TMP_DIR/run.json"); }
+
 # Usage: fresh <name> [<config.json>]; a new run directory with a run started at $start.
 fresh() {
   export STAGECREW_TMP_DIR=$work/$1 STAGECREW_NOW=$start
@@ -122,20 +125,28 @@ for pair in validator:GO implementer:PASS tester:PASS; do
   run "deferred: record $pair" 0 "$run_state" record "${pair%%:*}" "${pair#*:}"
 done
 run "deferred: record critic APPROVE" 0 "$run_state" record critic APPROVE --deferred-file "$work/deferred.md"
-expect "deferred: printed" .deferred "$deferred"
-[ "$(jq -c .deferred "$STAGECREW_TMP_DIR/run.json")" = "$deferred" ] || fail "deferred: not stored in run.json"
+stored
+expect "deferred: stored in run.json" .deferred "$deferred"
 step
 expect "deferred: the closer follows" '[.action, .stage]' '["script","closer"]'
 fresh deferred-revise
 for pair in validator:GO implementer:PASS tester:PASS; do run "deferred revise: $pair" 0 "$run_state" record "${pair%%:*}" "${pair#*:}"; done
 run "deferred revise: REVISE" 0 "$run_state" record critic REVISE --deferred-file "$work/deferred.md"
+# AC: record prints its entry's round, the one before the REVISE starts the next.
+expect "record output: a REVISE" . "{\"issue\":$issue,\"round\":1,\"stage\":\"critic\",\"verdict\":\"REVISE\"}"
+stored
 expect "deferred revise: set by the REVISE" .deferred "$deferred"
 for pair in implementer:PASS tester:PASS critic:APPROVE; do run "deferred revise: $pair" 0 "$run_state" record "${pair%%:*}" "${pair#*:}"; done
+stored
 expect "deferred: the latest critic verdict without a file sets none" .deferred '[]'
 
 fresh history
 printf 'The spec is testable.\n' >"$work/detail.md"
 run "record with detail" 0 "$run_state" record validator GO --detail-file "$work/detail.md"
+# AC: record prints exactly the keys issue, round, stage and verdict, the detail not among them.
+expect "record output: keys" keys_unsorted '["issue","round","stage","verdict"]'
+expect "record output: values" '[.issue, .round, .stage, .verdict]' "[$issue,1,\"validator\",\"GO\"]"
+stored
 expect "record with detail" '.history[0] | [.stage, .verdict, .round, .at, .detail]' \
   "[\"validator\",\"GO\",1,$start,\"The spec is testable.\\n\"]"
 run "record out of order" 2 "$run_state" record critic APPROVE

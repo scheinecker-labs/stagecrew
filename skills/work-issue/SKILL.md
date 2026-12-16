@@ -32,7 +32,7 @@ the loop, an exit this file does not name ends the run.
    the Closer. On the `critic` route, replay only the latest Validator `GO` and Implementer
    `PASS`; `next-step` then names the Tester, and the loop runs the Tester and the Critic on that
    branch: a REVISE goes back to the Implementer there, an APPROVE to the Closer.
-6. The loop below, until `next-step` prints `done` or `stop`.
+6. The loop below, until `next-step` prints `done` or `stop`, or the Closer prints `merged`.
 7. The exit below.
 
 ## Loop
@@ -56,8 +56,9 @@ Ask `scripts/next-step "$STAGECREW_TMP_DIR/run.json"` and act on its `action`.
    `spec-check: unavailable — <its stderr line>`. The `merge` and `critic` routes replay the
    Validator and run no spec-check.
 2. Dispatch the stage with the `model` and `effort` that `next-step` printed. Pass both to the
-   Agent tool as its `model` and `effort` parameters, and the rendered brief at `path` as the
-   prompt; an effort of `default` means no `effort` parameter. Never pick a model or an effort
+   Agent tool as its `model` and `effort` parameters, and as the prompt the path of the rendered
+   brief, `path`, not its content: the stage reads the file itself. An effort of `default` means
+   no `effort` parameter. Never pick a model or an effort
    yourself.
 3. The stage posts its comment and returns it. Its last line is the audit line, which names
    that model and that effort; a comment without it is not a verdict.
@@ -73,7 +74,8 @@ Ask `scripts/next-step "$STAGECREW_TMP_DIR/run.json"` and act on its `action`.
   Exit 0 records `PASS`, 1 `FAIL`, 2 `ERROR`, 3 `UNAVAILABLE`, each with its output as
   `--detail-file`. After `UNAVAILABLE`, `next-step` dispatches the Tester brief instead.
 - `closer`: open or refresh the PR and run `scripts/closer` as `stages/closer.md` says, react to
-  its exit by that brief's table, and record the `verdict` it prints.
+  its exit by that brief's table, and record the `verdict` it prints. On `merged` it has removed
+  `$STAGECREW_TMP_DIR` with `run.json`: record nothing, and the run is `done`.
 
 **`done`** or **`stop`**: leave the loop; `reason` says why.
 
@@ -89,7 +91,8 @@ time does not count against the wallclock.
 
 ## Exit
 
-- **`done`**: the Closer merged, released the claim and removed the worktree. Release nothing.
+- **`done`**: the Closer merged, released the claim and removed the worktree and the run's
+  temporary directory. Release nothing.
 - **`stop`**, and every other end of the run after step 3, a script's exit included: when the
   reason is `revise-cap`, first `scripts/rethink <slug> <issue>`. Then
   `scripts/claim release <slug> <issue> --agent-id <agent> --reason "<reason>"`, the reason
