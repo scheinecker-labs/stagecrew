@@ -4,12 +4,13 @@
 #        STAGECREW_TMP_DIR=<tmp_dir> scripts/run-state wait-start|wait-end
 # The one writer of <tmp_dir>/run.json {issue, round, started_at, history, waits, stages,
 #   revise_cap, wallclock_min, deferred}; times are epoch seconds, STAGECREW_NOW stands in for the clock.
-#   init takes stages and caps from a scripts/config-check output; record appends the verdict of
-#   the stage scripts/next-step names, and a verdict routed to revise starts the next round; a critic
-#   verdict sets deferred, the criteria the Closer checks once the pull request exists, to the
-#   non-blank lines of its --deferred-file (none without it); wait-start and wait-end bracket an
-#   owner wait. record prints {issue, round, stage, verdict} of the entry it appended; the other
-#   subcommands print the new state.
+#   init takes stages and caps from a scripts/config-check output, plus the visual stage when the
+#   standards carry a visual block, on models.visual and efforts.visual, each unset one the critic's;
+#   record appends the verdict of the stage scripts/next-step names, and a verdict routed to revise
+#   starts the next round; a critic verdict sets deferred, the criteria the Closer checks once the
+#   pull request exists, to the non-blank lines of its --deferred-file (none without it); wait-start
+#   and wait-end bracket an owner wait. record prints {issue, round, stage, verdict} of the entry it
+#   appended; the other subcommands print the new state.
 # Exit: 0 written; 2 refused (a run already exists, a stage next-step does not name, a verdict the
 #   stage lacks, deferred criteria from another stage, a wait already open or none open), the reason
 #   on stderr; 3 unavailable (usage, jq missing, no or unreadable state, config, detail or deferred
@@ -19,6 +20,7 @@ case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 fields=$here/../skills/work-issue/config-fields.json
 usage="usage: run-state init <issue> --config <config.json> | record <stage> <verdict> [--detail-file <f>] [--deferred-file <f>] | wait-start | wait-end"
 critic_stage=critic
+visual_stage=visual
 
 unavailable() { echo "run-state: unavailable: $1" >&2; exit 3; }
 refused() { echo "run-state: refused: $1" >&2; exit 2; }
@@ -52,10 +54,14 @@ case $sub in
     [ "$#" -eq 3 ] && [ "$2" = --config ] || unavailable "$usage"
     [[ $1 =~ ^[1-9][0-9]*$ ]] || unavailable "not an issue number: '$1'"
     [ ! -e "$run" ] || refused "a run already exists at $run"
-    state=$(jq -c --argjson issue "$1" --argjson now "$now" --slurpfile schema "$fields" '
+    state=$(jq -c --argjson issue "$1" --argjson now "$now" --slurpfile schema "$fields" \
+      --arg critic "$critic_stage" --arg visual "$visual_stage" '
       if all($schema[0].stages[] as $st | .stages[$st].model; type == "string")
          and (.standards.revise_cap | type) == "number" and (.standards.wallclock_min | type) == "number"
-      then {issue: $issue, round: 1, started_at: $now, history: [], waits: [], stages,
+      then (if .standards[$visual] == null then .stages
+            else .stages + {($visual): {model: (.standards.models[$visual] // .stages[$critic].model),
+                                        effort: (.standards.efforts[$visual] // .stages[$critic].effort)}} end) as $stages
+      | {issue: $issue, round: 1, started_at: $now, history: [], waits: [], stages: $stages,
             revise_cap: .standards.revise_cap, wallclock_min: .standards.wallclock_min, deferred: []}
       else error("incomplete") end' "$3" 2>/dev/null) \
       || unavailable "not a complete scripts/config-check output: $3"

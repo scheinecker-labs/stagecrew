@@ -12,7 +12,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failures=0
 issue=5
-max_brief_bytes=5632
+max_brief_bytes=5760
 sets=(--set slug=example/project --set branch=feature/parser-5 --set worktree=/tmp/example-worktree
   --set run_file=/tmp/example-run.json --set config_file=/tmp/example-config.json)
 
@@ -153,6 +153,44 @@ says "critic: appended report" "$critic" \
   'The block appended after this brief is the `diff-smells` report of the added lines, or its unavailable line:' \
   'facts for you to judge, not verdicts.'
 
+# AC: the visual brief renders without leftover placeholders, on a run with a visual block.
+visual_block='{"start":"npm start","url":"http://localhost:3000","pages":["/","/about"]}'
+jq --argjson v "$visual_block" '.visual = $v' "$root/stagecrew.json" >"$work/visual.json"
+new_run visual "$work/visual.json"
+visual_brief=$root/skills/work-issue/stages/visual.md
+run "visual: render" 0 "$render" --stage visual --run "$work/visual/run.json" --config "$work/visual/config.json" \
+  --out "$work/out-visual" "${sets[@]}"
+expect "visual: model and effort of the critic" '[.model, .effort]' \
+  "$(jq -c '[.models.critic, .efforts.critic]' "$root/stagecrew.json")"
+rendered=$work/out-visual/visual-round-1.md
+if [ -f "$rendered" ]; then
+  ! grep -q '{{' "$rendered" || fail "visual: {{ left in the output: $(grep -n '{{' "$rendered")"
+  ! grep -q 'placeholders:' "$rendered" || fail "visual: the placeholder line is rendered"
+  for value in "$(jq -r .start <<<"$visual_block")" "$(jq -r .url <<<"$visual_block")" "$(jq -c .pages <<<"$visual_block")"; do
+    grep -qF "$value" "$rendered" || fail "visual: $value not filled in"
+  done
+  grep -qF "$(jq -r '.loop.verdicts.visual | keys_unsorted | join(", ")' "$fields")" "$rendered" \
+    || fail "visual: verdicts not filled from the schema"
+  grep -qE 'scripts/audit-line visual --model [^ ]+ --effort [^ ]+ --verdict <verdict> --round 1`' "$rendered" \
+    || fail "visual: no audit-line call: $(grep -n audit-line "$rendered")"
+else
+  fail "visual: no rendered file"
+fi
+grep -q 'Only a safety or permission refusal stops you' "$visual_brief" || fail "visual: no refusal rule"
+grep -q 'never with `sleep`' "$visual_brief" || fail "visual: no rule against sleep"
+says "visual: FAIL and UNAVAILABLE conditions" "$rendered" \
+  '**FAIL**: the application does not answer within 60 seconds, a page does not load, a page logs a console error, or a visible criterion does not hold.' \
+  '**UNAVAILABLE**: the Playwright MCP tools are not available in the session.'
+says "visual: the last 20 log lines" "$rendered" 'with the last 20 lines of the log'
+# Review item: the log file stays out of the worktree, so cleanup and later commits never see it.
+says "visual: the log outside the worktree" "$rendered" 'its output to a log file outside `/tmp/example-worktree`, made with `mktemp`.'
+run "visual: not rendered without the block" 3 "$render" --stage visual --run "$work/repo/run.json" \
+  --config "$work/repo/config.json" --out "$work/out-visual" "${sets[@]}"
+# AC: the rendered Critic brief reads the visual comment as Spec 6 says.
+says "critic: the visual comment" "$critic" \
+  '`[stage:visual]` `PASS` is evidence for the visible criteria;' \
+  'its `UNAVAILABLE` is noted in your comment and is not by itself a REVISE item.'
+
 review_heading='## Review rules'
 review_section="$review_heading"$'\n\n- Name every meaningful literal.\n- Test through the real entry point.'
 # The frontmatter carries the heading too, as a YAML comment: it is not the body's section.
@@ -228,7 +266,7 @@ fixture_brief "no placeholder line" 2 '#{{issue}}\n' "first line"
 fixture_brief "dotted names and computed values" 0 \
   '<!-- placeholders: models markers.critic_items stage plugin_dir issue -->\n{{models}}|{{markers.critic_items}}|{{stage}}|{{plugin_dir}}|{{issue}}\n'
 [ "$(cat "$work/out-fixture/critic-round-2.md")" = \
-  "$(jq -c .models "$root/stagecrew.json")|$(jq -r .markers.critic_items "$fields")|critic|$fixture|$issue" ] \
+  "$(jq -c .standards.models "$work/repo/config.json")|$(jq -r .markers.critic_items "$fields")|critic|$fixture|$issue" ] \
   || fail "dotted names and computed values: $(cat "$work/out-fixture/critic-round-2.md")"
 fixture_brief "filled values are not scanned again" 0 '<!-- placeholders: slug -->\n{{slug}}\n'
 run "a --set value that names a placeholder" 0 "$fixture/scripts/render-brief" --stage critic --run "$work/repo/run.json" \

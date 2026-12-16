@@ -2,6 +2,7 @@
 # Usage: tests/run-state.test.sh
 # Runs scripts/run-state on a run resumed on an open PR by the critic route of scripts/claim
 # resume-route: the Validator and Implementer replayed, then the Tester and the Critic run anew.
+# Also runs its init on configs with and without a visual block.
 # Exit: 0 all passed, 1 a case failed.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -63,6 +64,32 @@ run "revise cap: the next round's implementer" 2 "$run_state" record implementer
 run "revise cap: one more critic REVISE" 2 "$run_state" record critic REVISE
 revises=$(jq '[.history[] | select(.stage == "critic" and .verdict == "REVISE")] | length' "$STAGECREW_TMP_DIR/run.json")
 [ "$revises" -eq "$revise_cap" ] || fail "revise cap: $revises critic REVISEs recorded, want $revise_cap"
+
+# Usage: visual_init <name> <jq-filter on stagecrew.json>; inits a run on the edited config and
+# prints its stages.visual, or null without one.
+visual_init() {
+  mkdir -p "$work/$1/repo"
+  jq "$2" "$root/stagecrew.json" >"$work/$1/repo/stagecrew.json"
+  "$root/scripts/config-check" "$work/$1/repo" >"$work/$1/config.json" || fail "$1: config-check exit $?"
+  run "$1: init" 0 env STAGECREW_TMP_DIR="$work/$1" "$run_state" init "$issue" --config "$work/$1/config.json"
+  jq -c '.stages.visual' "$work/$1/run.json"
+}
+visual_block='{"start":"npm start","url":"http://localhost:3000","pages":["/"]}'
+critic_entry=$(jq -c '{model: .models.critic, effort: .efforts.critic}' "$root/stagecrew.json")
+
+# Criterion: init with a visual block writes stages.visual on the Critic's model and effort.
+got=$(visual_init visual-critic ".visual = $visual_block")
+[ "$got" = "$critic_entry" ] || fail "visual block: stages.visual $got, want $critic_entry"
+
+# Criterion: init with models.visual and efforts.visual set writes those.
+got=$(visual_init visual-own ".visual = $visual_block | .models.visual = \"haiku\" | .efforts.visual = \"low\"")
+[ "$got" = '{"model":"haiku","effort":"low"}' ] || fail "visual block with its own model: stages.visual $got"
+
+# Criterion: init without a visual block writes no stages.visual, even with models.visual set.
+got=$(visual_init no-visual '.models.visual = "haiku"')
+[ "$got" = null ] || fail "no visual block: stages.visual $got, want none"
+[ "$(jq -c '.stages | keys' "$work/no-visual/run.json")" = '["critic","implementer","tester","validator"]' ] \
+  || fail "no visual block: stages $(jq -c '.stages | keys' "$work/no-visual/run.json")"
 
 [ "$failures" -eq 0 ] && echo "run-state: all passed"
 exit $((failures > 0))

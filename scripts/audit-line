@@ -3,9 +3,10 @@
 #          [--round <n> [--class <class>]]
 # Prints the line every stage comment ends with:
 #   "model: <m>, effort: <e>, stage: <s>[, verdict: <v>][, round: <n>[, class: <c>]]".
-#   A dispatched stage names a model and an effort from the vocabularies of
-#   skills/work-issue/config-fields.json (or its unset effort); a scripted stage names script for both,
-#   and so may a dispatched stage whose own script (loop.brief.script) did the work.
+#   A dispatched stage, one of stages or loop.optional, names a model and an effort from the
+#   vocabularies of skills/work-issue/config-fields.json (or its unset effort); a scripted stage
+#   names script for both, and so may a dispatched stage whose own script (loop.brief.script) did
+#   the work.
 #   A round is a positive integer; a class is lowercase letters, digits and hyphens, and needs a round.
 # Exit: 0 printed; 3 unavailable (usage, jq missing, a stage, model, effort or verdict the schema does
 #   not allow, an invalid round or class), one line on stderr only.
@@ -44,7 +45,7 @@ problem=$(jq -r --arg st "$stage" --arg m "$model" --arg e "$effort" --arg v "$v
   | if ($l.order | index($st)) == null then "unknown stage: \($st)"
     elif ($v != "" and $l.verdicts[$st][$v] == null) then "\($st) has no verdict \($v)"
     elif $own and $m == $l.script and $e == $l.script then ""
-    elif (.stages | index($st)) == null then
+    elif (.stages + ($l.optional // []) | index($st)) == null then
       (if $m == $l.script and $e == $l.script then "" else "\($st) is scripted: model and effort are \($l.script)" end)
     elif ($voc.model | index($m)) == null then "model not in the vocabulary: \($m)"
     elif ($voc.effort + [$l.unset_effort] | index($e)) == null then "effort not in the vocabulary: \($e)"

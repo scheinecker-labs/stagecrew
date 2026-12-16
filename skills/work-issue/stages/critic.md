@@ -24,7 +24,9 @@ change no code and push nothing; your stage comment is your only output.
    `{{syntax_check}}` and `{{smoke_test}}` in the worktree. Except: a `machine` criterion the
    Tester's table records as met is `verified` by that row, without re-checking; judge the `test`
    and `judgment` criteria. A check that misses its criterion's wording is a note for the issue's
-   author, not a REVISE item. Machine criteria the Tester skipped you check yourself.
+   author, not a REVISE item. Machine criteria the Tester skipped you check yourself. A
+   `[stage:visual]` `PASS` is evidence for the visible criteria; its `UNAVAILABLE` is noted in
+   your comment and is not by itself a REVISE item.
 2. **Hard gates**: `{{hard_gates}}`.
 3. **Rules**: `{{rules}}`. A rule the Tester's table records as held on the branch is accepted
    without re-checking; a rule with `check: "none"` is judged like a hard gate; a rule the Tester

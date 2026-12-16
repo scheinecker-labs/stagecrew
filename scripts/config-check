@@ -6,9 +6,11 @@
 #   the field it is one layer named default_layer running smoke_test. A rule_list is a list of
 #   {rule, check}, or {rule, check: no_check, reason}, each text non-empty and no other key; each
 #   violation is its own invalid entry naming the entry's index, counted from 0.
-#   standards.rules_unchecked counts the rules with check no_check. Each of command_fields is a
-#   non-empty string. A retired_field still present is invalid: a loop commits and merges as the
-#   person running it.
+#   standards.rules_unchecked counts the rules with check no_check. A visual_block is an object
+#   with exactly the keys start (a non-empty command), url (matching url_pattern) and pages (a
+#   non-empty list of paths, each starting with page_prefix); each violation is its own invalid
+#   entry naming the key as <field>.<key>. Each of command_fields is a non-empty string. A
+#   retired_field still present is invalid: a loop commits and merges as the person running it.
 # Exit: 0 complete; 2 STOP, every missing and every invalid field listed; 3 unavailable (usage, no
 #   stagecrew.json, jq missing), one line on stderr only.
 set -euo pipefail
@@ -18,6 +20,10 @@ default_layer=smoke
 command_fields='syntax_check smoke_test'
 no_check=none
 rule_shape='{rule, check} or {rule, check: "none", reason}'
+visual_keys='start url pages'
+url_pattern='^https?://.'
+url_shape='a URL starting with http:// or https://'
+page_prefix=/
 retired_field=commit_identity
 retired_problem='remove the field: the identity comes from the person running the loop'
 unavailable() { echo "config-check: unavailable: $1" >&2; exit 3; }
@@ -40,7 +46,8 @@ fi
 result=$(jq -n --argjson docs "$documents" --arg parse_error "$parse_error" --arg file "$config_name" \
   --slurpfile schema "$fields" --arg layer_name "$layer_name" --arg default_layer "$default_layer" \
   --arg command_fields "$command_fields" --arg retired "$retired_field" --arg retired_problem "$retired_problem" \
-  --arg no_check "$no_check" --arg rule_shape "$rule_shape" '
+  --arg no_check "$no_check" --arg rule_shape "$rule_shape" --arg visual_keys "$visual_keys" \
+  --arg url_pattern "$url_pattern" --arg url_shape "$url_shape" --arg page_prefix "$page_prefix" '
   $schema[0] as $s
   | ($command_fields | split(" ")) as $commands
   | ($docs[0] | if type == "object" then . else {} end) as $cfg
@@ -74,12 +81,27 @@ result=$(jq -n --argjson docs "$documents" --arg parse_error "$parse_error" --ar
                 elif has("reason") then "entry \($i): a reason goes only with check \($no_check | tojson)"
                 else empty end) end]
       end;
-    def problems($t): if $t == "layer_list" then layer_problems elif $t == "rule_list" then rule_problems elif conforms($t) then [] else ["expected " + expected($t)] end;
+    def visual_problems($name):
+      ($visual_keys | split(" ")) as $keys
+      | if type != "object" then ["expected {\($keys | join(", "))}"]
+        else [(($keys - keys)[] | "\($name).\(.): missing"),
+              ((keys - $keys)[] | "\($name).\(.): unexpected key"),
+              (select(has("start")) | .start | select(type != "string" or . == "")
+               | "\($name).start: expected a non-empty command"),
+              (select(has("url")) | .url | select(type != "string" or (test($url_pattern) | not))
+               | "\($name).url: expected \($url_shape)"),
+              (select(has("pages")) | .pages
+               | if type != "array" or length == 0 then "\($name).pages: expected a non-empty list of paths"
+                 else to_entries[] | select((.value | type) != "string" or (.value | startswith($page_prefix) | not))
+                   | "\($name).pages: entry \(.key): expected a path starting with \($page_prefix)" end)]
+        end;
+    def problems($t; $name): if $t == "layer_list" then layer_problems elif $t == "rule_list" then rule_problems
+      elif $t == "visual_block" then visual_problems($name) elif conforms($t) then [] else ["expected " + expected($t)] end;
     def command_problems($name): if . == "" and any($commands[]; . == $name) then ["expected a non-empty command"] else [] end;
     [ $s.fields[] | . as $f | {f: $f, v: (try ($cfg | getpath($f.name | split("."))) catch null)} ] as $entries
   | (if $parse_error != "" then [] else [ $entries[] | select(.f.mandatory and .v == null) | .f.name ] end) as $missing
   | [ (if $parse_error != "" then {field: $file, problem: $parse_error} else empty end),
-      ($entries[] | select(.v != null) | . as $e | .v | (problems($e.f.type) + command_problems($e.f.name))[] | {field: $e.f.name, problem: .}),
+      ($entries[] | select(.v != null) | . as $e | .v | (problems($e.f.type; $e.f.name) + command_problems($e.f.name))[] | {field: $e.f.name, problem: .}),
       (if $cfg | has($retired) then {field: $retired, problem: $retired_problem} else empty end) ] as $invalid
   | if ($missing + $invalid | length) > 0 then {standards: null, stages: null, missing: $missing, invalid: $invalid}
     else

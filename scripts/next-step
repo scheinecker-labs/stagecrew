@@ -4,7 +4,8 @@
 #   brief, model, effort, round, revise_left, wallclock_left_s, reason}. action: dispatch (a stage
 #   with a model in the config), script (a scripted stage, or one with its own loop.brief.script unless
 #   its last verdict routes to fallback; model and effort name script), stop, done.
-#   Stage order and verdict routes: the loop block of skills/work-issue/config-fields.json. Owner waits
+#   Stage order and verdict routes: the loop block of skills/work-issue/config-fields.json; a stage
+#   in loop.optional without an entry in the run's stages is skipped. Owner waits
 #   do not count against the wallclock; STAGECREW_NOW (epoch seconds) stands in for the clock.
 # Exit: 0 action printed; 3 unreadable state (usage, jq missing, run.json or the field schema
 #   unreadable), one line on stderr only.
@@ -24,10 +25,12 @@ now=${STAGECREW_NOW:-$(printf '%(%s)T' -1)}
 [[ $now =~ ^[0-9]+$ ]] || unavailable "STAGECREW_NOW is not epoch seconds: '$now'"
 
 jq -c --argjson now "$now" --argjson own "$own_scripts" --slurpfile schema "$fields" '
-  $schema[0] as $s | $s.loop as $l
+  $schema[0] as $s
   | if ([.issue, .round, .started_at, .revise_cap, .wallclock_min] | all(type == "number"))
        and (.history | type) == "array" and (.waits | type) == "array" and (.stages | type) == "object"
     then . else error("missing fields") end
+  | .stages as $present
+  | ($s.loop | .order |= map(select(. as $st | ($s.loop.optional // [] | index($st)) == null or $present[$st]))) as $l
   | ([.waits[] | (.end // $now) - .start] | add // 0) as $waited
   | (.wallclock_min * 60 - ($now - .started_at - $waited)) as $wallclock_left
   | (.revise_cap - (.round - 1)) as $revise_left
