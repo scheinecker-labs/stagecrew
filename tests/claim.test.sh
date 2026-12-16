@@ -89,17 +89,53 @@ run "lost race" 2 "$claim" acquire "$repo" "$issue" --agent-id loop-b
 expect "lost race" .holder '"loop-r"'
 [ "$(first_lines | tail -1)" = "## [claim:released] loop-b" ] || fail "lost race: comments are $(first_lines)"
 
-fresh route '[]' "## [stage:critic] REVISE" "## [stage:critic] APPROVE"
-echo '[{"number": 41, "body": "Closes #4"}]' >"$GH_STUB_DIR/prs.json"
-run "resume-route approved" 0 "$claim" resume-route "$repo" "$issue"
-expect "resume-route approved" '[.route, .pr]' '["merge",41]'
-echo '[{"number": 41, "body": "Closes #4"}, {"number": 42, "body": "resolves #4"}]' >"$GH_STUB_DIR/prs.json"
+pr=41
+pr_head=$(printf '%040d' "$pr")
+other_head=$(printf '%040d' 9)
+approve_head="## [stage:critic] APPROVE"$'\r\n\r\n'"head-sha: $pr_head"$'\r'
+approve_other="## [stage:critic] APPROVE"$'\n\n'"head-sha: $other_head"$'\n'"head-sha: $pr_head"
+
+# Usage: route_fixture <name> [<comment-body>...]; a new stub directory whose issue carries the
+# comments, with open PR $pr closing it and its head at $pr_head.
+route_fixture() {
+  fresh "$1" '[]' "${@:2}"
+  echo "[{\"number\": $pr, \"body\": \"Closes #$issue\"}]" >"$GH_STUB_DIR/prs.json"
+  mkdir -p "$GH_STUB_DIR/api/repos/$repo/pulls"
+  jq -n --arg h "$pr_head" '{head: {sha: $h}}' >"$GH_STUB_DIR/api/repos/$repo/pulls/$pr.json"
+}
+
+route_fixture route-approved "## [stage:critic] REVISE" "$approve_head"
+run "resume-route APPROVE of the PR head" 0 "$claim" resume-route "$repo" "$issue"
+expect "resume-route APPROVE of the PR head" '[.route, .pr]' "[\"merge\",$pr]"
+echo "[{\"number\": $pr, \"body\": \"Closes #$issue\"}, {\"number\": 42, \"body\": \"resolves #$issue\"}]" >"$GH_STUB_DIR/prs.json"
 run "resume-route two PRs" 0 "$claim" resume-route "$repo" "$issue"
-expect "resume-route two PRs" '[.route, .prs]' '["stop",[41,42]]'
-fresh route-revise '[]' "## [stage:critic] APPROVE" "## [stage:critic] REVISE"
-echo '[{"number": 41, "body": "Closes #4"}]' >"$GH_STUB_DIR/prs.json"
-run "resume-route revised" 0 "$claim" resume-route "$repo" "$issue"
-expect "resume-route revised" '[.route, .pr]' '["stop",41]'
+expect "resume-route two PRs" '[.route, .prs, .pr]' "[\"stop\",[$pr,42],null]"
+
+route_fixture route-revise "$approve_head" "## [stage:critic] REVISE"
+run "resume-route latest REVISE" 0 "$claim" resume-route "$repo" "$issue"
+expect "resume-route latest REVISE" '[.route, .pr]' "[\"critic\",$pr]"
+
+route_fixture route-other-head "$approve_head" "$approve_other"
+run "resume-route APPROVE of another commit" 0 "$claim" resume-route "$repo" "$issue"
+expect "resume-route APPROVE of another commit" '[.route, .pr]' "[\"critic\",$pr]"
+[[ $(jq -r .reason <<<"$out") == *"$other_head"* ]] || fail "resume-route APPROVE of another commit: reason $out"
+
+route_fixture route-no-head "## [stage:critic] APPROVE"
+run "resume-route APPROVE without head-sha" 0 "$claim" resume-route "$repo" "$issue"
+expect "resume-route APPROVE without head-sha" '[.route, .pr]' "[\"critic\",$pr]"
+
+route_fixture route-no-critic "## [stage:validator] GO"
+run "resume-route without a Critic comment" 0 "$claim" resume-route "$repo" "$issue"
+expect "resume-route without a Critic comment" '[.route, .pr]' "[\"stop\",$pr]"
+
+route_fixture route-escalate "$approve_head" "## [stage:critic] ESCALATE"
+run "resume-route latest ESCALATE" 0 "$claim" resume-route "$repo" "$issue"
+expect "resume-route latest ESCALATE" '[.route, .pr]' "[\"stop\",$pr]"
+
+route_fixture route-head-unreadable "$approve_head"
+rm -f "$GH_STUB_DIR/api/repos/$repo/pulls/$pr.json"
+run "resume-route PR head unreadable" 3 "$claim" resume-route "$repo" "$issue"
+[ -z "$out" ] || fail "resume-route PR head unreadable: stdout not empty: $out"
 echo '[]' >"$GH_STUB_DIR/prs.json"
 run "resume-route no PR" 2 "$claim" resume-route "$repo" "$issue"
 

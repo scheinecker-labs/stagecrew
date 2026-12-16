@@ -21,6 +21,7 @@ pr=12
 head=$(printf '%040d' "$pr")
 branch=feature/entry-$issue
 pr_branch=feature/resumed-$issue
+prior_reviewed=$head
 prepare=:
 max_total_bytes=30720
 max_preflight_bytes=15360
@@ -106,13 +107,14 @@ fixture() {
   : >"$api/contents/.github/workflows.404"
 }
 
-# Usage: stage_comment <stage> <verdict> <model> <effort>; prints the stubbed comment of a dispatched
-# stage, ending with the audit line.
+# Usage: [reviewed=<sha>] stage_comment <stage> <verdict> <model> <effort>; prints the stubbed comment
+# of a dispatched stage, ending with the audit line; a Critic's names <sha> as its head-sha.
 stage_comment() {
   printf '## [stage:%s] %s\n\n' "$1" "$2"
   case $1 in
     implementer) printf '%s change of round %s\n\n' "$summary_marker" "$(jq .round "$state")" ;;
     critic)
+      if [ -n "${reviewed:-}" ]; then printf 'head-sha: %s\n\n' "$reviewed"; fi
       if [ "$2" = REVISE ]; then printf '%s\n\n- %s\n\n' "$items_heading" "$critic_item"; fi
       printf 'severity: {"blocker":%d,"important":0,"nit":0,"unverified":0,"deferred":0}\n\n' "$([ "$2" = REVISE ] && echo 1 || echo 0)" ;;
   esac
@@ -218,10 +220,12 @@ script_stage() {
   esac
 }
 
-# Usage: replay; records the issue's latest comment of each stage up to the Critic's APPROVE.
+# Usage: replay <route>; records the issue's latest comment of each stage, up to the Critic's
+# APPROVE on route merge, up to the Implementer's PASS on route critic.
 replay() {
-  local pair stage verdict comment
-  for pair in validator:GO implementer:PASS tester:PASS critic:APPROVE; do
+  local pair stage verdict comment pairs=(validator:GO implementer:PASS)
+  [ "$1" = critic ] || pairs+=(tester:PASS critic:APPROVE)
+  for pair in "${pairs[@]}"; do
     stage=${pair%%:*} verdict=${pair#*:} comment=$tmp/replay-${pair%%:*}.md
     jq -r --arg h "## [stage:$stage] $verdict" '[.comments[].body | select(split("\n")[0] == $h)] | last // empty' \
       "$GH_STUB_DIR/issue.json" >"$comment"
@@ -237,7 +241,8 @@ replay() {
 }
 
 # Usage: open_pr; what an earlier run left: PR $pr open from $pr_branch, which the remote carries,
-# the stage comments up to the Critic's APPROVE, and that run's claim released.
+# the stage comments up to the Critic's APPROVE of $prior_reviewed (no head-sha when empty), and
+# that run's claim released.
 open_pr() {
   local pair prior=$work/$name/prior-run.json
   git -C "$work/seed" switch --quiet -c "$pr_branch"
@@ -252,7 +257,8 @@ open_pr() {
   echo '{"round": 1}' >"$prior"
   gh issue comment "$issue" --repo "$repo" --body "## [claim] earlier-run"
   for pair in validator:GO implementer:PASS tester:PASS critic:APPROVE; do
-    gh issue comment "$issue" --repo "$repo" --body "$(state=$prior stage_comment "${pair%%:*}" "${pair#*:}" opus high)"
+    gh issue comment "$issue" --repo "$repo" \
+      --body "$(state=$prior reviewed=$prior_reviewed stage_comment "${pair%%:*}" "${pair#*:}" opus high)"
   done
   gh issue comment "$issue" --repo "$repo" --body "$released_marker earlier-run"
 }
@@ -275,21 +281,22 @@ drive() {
   run "$name: claim-id" 0 "$scripts/claim-id" || return 1
   agent=$out
   # An open PR that closes the issue makes claim acquire refuse; the run then resumes.
-  local refusal resume_pr=''
+  local refusal resume_pr='' route=''
   refusal=$(jq 'if length > 0 then 2 else 0 end' "$GH_STUB_DIR/prs.json")
   run "$name: claim acquire" "$refusal" "$scripts/claim" acquire "$repo" "$issue" --agent-id "$agent" || return 1
   run_branch=$branch
   if [ "$refusal" -ne 0 ]; then
     run "$name: claim resume-route" 0 "$scripts/claim" resume-route "$repo" "$issue" || return 1
-    [ "$(jq -r .route <<<"$out")" = merge ] || { fail "$name: route $out, want merge"; return 1; }
+    route=$(jq -r .route <<<"$out")
+    case $route in merge | critic) ;; *) fail "$name: route $out, want merge or critic"; return 1 ;; esac
     resume_pr=$(jq -r .pr <<<"$out")
-    actions+=("resume #$resume_pr")
+    actions+=("resume #$resume_pr $route")
     run_branch=$(gh api "repos/$repo/pulls/$resume_pr" | jq -r .head.ref)
   fi
   run "$name: worktree create" 0 "$scripts/worktree" create "$checkout" "$issue" --branch "$run_branch" || return 1
   worktree=$(jq -r .worktree_path <<<"$out") reused=$(jq -r '"\(.reused) \(.branch)"' <<<"$out")
   run "$name: run-state init" 0 "$scripts/run-state" init "$issue" --config "$config" || return 1
-  [ -z "$resume_pr" ] || replay || return 1
+  [ -z "$resume_pr" ] || replay "$route" || return 1
   local steps=0 action
   while :; do
     steps=$((steps + 1))
@@ -407,7 +414,7 @@ grep -qF -- "- $critic_item" "${briefs[3]}" || fail "revise-cap: the second impl
 prepare=open_pr
 drive merge || fail "merge: the drive ended early"
 prepare=:
-expect_actions "resume #$pr" "script closer" "done closer: closer merged"
+expect_actions "resume #$pr merge" "script closer" "done closer: closer merged"
 [ "$reused" = "true $pr_branch" ] || fail "merge: the worktree's reused and branch are '$reused', want 'true $pr_branch'"
 ! calls | grep -q '^pr create' || fail "merge: a second PR was opened"
 calls | grep -qF "api -X PATCH repos/$repo/pulls/$pr" || fail "merge: the open PR's body was not refreshed"
@@ -415,6 +422,21 @@ calls | grep -qF "api -X PATCH repos/$repo/pulls/$pr" || fail "merge: the open P
 ! grep -qF "## [claim] $agent" "$GH_STUB_DIR/issue.json" || fail "merge: the run claimed an issue with an open PR"
 [ ! -e "$worktree" ] || fail "merge: the worktree $worktree is still there"
 [ ! -e "$tmp/spec-check.json" ] || fail "merge: spec-check ran on the merge route"
+
+# The earlier run's APPROVE names no head-sha: the Tester and the Critic run again on the PR branch,
+# and the Critic's REVISE goes back to the Implementer there.
+prepare=open_pr pr_branch=feature/revised-$issue prior_reviewed=''
+drive critic critic:REVISE implementer:PASS critic:APPROVE || fail "critic: the drive ended early"
+prepare=:
+expect_actions "resume #$pr critic" "script tester" "dispatch critic" "dispatch implementer" "script tester" \
+  "dispatch critic" "script closer" "done closer: closer merged"
+[ "$reused" = "true $pr_branch" ] || fail "critic: the worktree's reused and branch are '$reused', want 'true $pr_branch'"
+[ "$(jq .round "$state")" -eq 2 ] || fail "critic: the run ended in round $(jq .round "$state"), want 2"
+grep -qF -- "- $critic_item" "${briefs[1]:-/dev/null}" || fail "critic: the implementer brief lacks the Critic's item"
+! calls | grep -q '^pr create' || fail "critic: a second PR was opened"
+calls | grep -qF "api -X PATCH repos/$repo/pulls/$pr" || fail "critic: the open PR's body was not refreshed"
+! grep -qF "## [claim] $agent" "$GH_STUB_DIR/issue.json" || fail "critic: the run claimed an issue with an open PR"
+[ ! -e "$tmp/spec-check.json" ] || fail "critic: spec-check ran on the critic route"
 
 total=$(cat "$skill" "$preflight" | wc -c)
 [ "$total" -le "$max_total_bytes" ] || fail "SKILL.md and preflight.md: $total bytes, over $max_total_bytes"
