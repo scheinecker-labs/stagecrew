@@ -6,6 +6,9 @@
 # It catches an accidental merge; scripts/merge-gate before the Closer and the token's scope are the
 #   gate. Known limits, best effort only: a body read from a file or stdin, eval, bash -c, sh -c, and
 #   a script that calls gh itself.
+# ssh and su run their arguments as shell, so those are checked like the command itself.
+# python, python3, node, perl and ruby run code that is not shell: their arguments and a heredoc fed
+#   to them are searched as text, a merge found there with a PR number is gated and any other denied.
 # Exit: 0 allowed; 2 denied, the reason on stderr.
 set -euo pipefail
 LC_ALL=C
@@ -17,8 +20,13 @@ assignment='^[A-Za-z_][A-Za-z0-9_]*='
 sep=$'\x1f'
 reading_commands=' cat tee git gh grep head tail wc sort jq '
 interpreters=' bash sh zsh dash ksh eval source . '
-script_runners=' python python3 node perl ruby ssh su '
-work='' ret=() ret_docs=()
+shell_runners=' ssh su '
+text_runners=' python python3 node perl ruby '
+word_chars='[:alnum:]_.-'
+word_edge="[^$word_chars]"
+api_pr_merge="(repos/([a-z0-9_.-]+/[a-z0-9_.-]+)/)?pulls/([0-9]+)/merge($word_edge|\$)"
+branch_merge="([^[:space:]\"'\`]*/merges)($word_edge|\$)"
+work='' ret=() ret_docs=() texts=()
 tmp_prefix=${TMPDIR:-/tmp}
 tmp_prefix=${tmp_prefix%/}/tmp.
 
@@ -52,7 +60,7 @@ dir=${dir:-$PWD} dir_known=1
 # reads it and its end line is found; ret_docs passes such bodies up to the enclosing pipeline.
 tokenize() { local src=$1 pos=0; parse '' "${2:-}"; }
 scan_text() { tokenize "$1"; later+=("${ret[@]}" "$sep"); }
-add_doc() { d_strip+=("$1") d_delim+=("$2") d_body+=("$3") d_state+=("$4") d_found+=("$5") d_quoted+=("$6") d_reads+=(''); }
+add_doc() { d_strip+=("$1") d_delim+=("$2") d_body+=("$3") d_state+=("$4") d_found+=("$5") d_quoted+=("$6") d_reads+=('') d_runner+=(''); }
 
 flush() {
   [ "$have" -eq 1 ] || return 0
@@ -73,7 +81,7 @@ boundary() {
 }
 
 decide() {
-  local n j word reads=$pipe_reads first=-1 d
+  local n j word reads=$pipe_reads first=-1 d runner='' only_text=1
   local -a args
   for ((n = cmd0; n < ${#cmds[@]}; n++)); do
     word=''
@@ -83,6 +91,7 @@ decide() {
     done
     [[ -z $word || $reading_commands == *" $word "* ]] && continue
     reads=0
+    [[ $text_runners == *" $word "* ]] && runner=${runner:-$word} || only_text=0
     [ "$first" -ge 0 ] || [ "${piped[n]}" -eq 0 ] || first=$n
   done
   # A command that is not a reader and reads a pipe may run the words of the commands before it.
@@ -91,8 +100,9 @@ decide() {
     for ((j = cmds[n]; j < ${#toks[@]}; j++)); do [ "${toks[j]}" != "$sep" ] || break; args+=("${toks[j]}"); done
     scan_text "${args[*]//[\"\'\\]/}"
   done
+  [ "$only_text" -eq 1 ] || runner=''
   for ((d = pipe_doc; d < ${#d_delim[@]}; d++)); do
-    d_reads[d]=$reads
+    d_reads[d]=$reads d_runner[d]=$runner
     [ "${d_state[d]}" -ne 1 ] || finish_doc "$d"
   done
   pipe_doc=${#d_delim[@]} cmd0=${#cmds[@]} pipe_reads=1
@@ -101,8 +111,9 @@ decide() {
 # An unquoted end word lets the shell expand substitutions in a skipped body, so those are scanned.
 finish_doc() {
   d_state[$1]=2
-  if [ "${d_reads[$1]}${d_found[$1]}" != 11 ]; then scan_text "${d_body[$1]//[\"\'\\]/}"; return 0; fi
-  up_docs+=("${d_body[$1]}")
+  if [ "${d_found[$1]}" -eq 1 ] && [ -n "${d_runner[$1]}" ]; then texts+=("${d_runner[$1]}" "${d_body[$1]}")
+  elif [ "${d_reads[$1]}${d_found[$1]}" != 11 ]; then scan_text "${d_body[$1]//[\"\'\\]/}"; return 0
+  else up_docs+=("${d_body[$1]}"); fi
   [ "${d_quoted[$1]}" -eq 1 ] || { tokenize "${d_body[$1]}" h; later+=("${ret[@]}" "$sep"); }
 }
 
@@ -153,7 +164,7 @@ sub() {
 parse() {
   local stop=$1 quote=${2:-} c cur='' have=0 hs=0 depth=0 cases=0 pipe_reads=1 pipe_doc=0 cmd0=0
   local -a toks=() later=() cmds=(0) piped=(0) up_docs=()
-  local -a d_strip=() d_delim=() d_body=() d_state=() d_found=() d_quoted=() d_reads=()
+  local -a d_strip=() d_delim=() d_body=() d_state=() d_found=() d_quoted=() d_reads=() d_runner=()
   while [ "$pos" -lt "${#src}" ]; do
     c=${src:pos:1}
     case $quote$c in
@@ -316,6 +327,35 @@ gh_call() {
   esac
 }
 
+# Usage: after_word <word>; drops $rest up to the end of the first <word> in it, fails without one.
+after_word() {
+  local t=${rest#*[!$word_chars]"$1"[!$word_chars]}
+  [ "$t" != "$rest" ] && rest=" $t"
+}
+
+# Usage: text_check <runner> <text>; the text is searched line by line, not parsed.
+text_check() {
+  local line rest found='' unchecked="a merge in a $1 script cannot be checked" ask='run gh pr merge as a shell command'
+  local -a m
+  while IFS= read -r line; do
+    shopt -s nocasematch
+    if [[ $line =~ $branch_merge || $line =~ ($graphql_merge) ]]; then found=${BASH_REMATCH[1]}; fi
+    shopt -u nocasematch
+    [ -z "$found" ] || deny "$unchecked: $found; $ask"
+    rest=" $line "
+    while after_word gh && after_word pr && after_word merge; do
+      [[ $rest =~ [0-9]+ ]] || deny "$unchecked: gh pr merge without a PR number; $ask"
+      pr_merge 0 "${BASH_REMATCH[0]}"
+    done
+    rest=${line,,}
+    while [[ $rest =~ $api_pr_merge ]]; do
+      m=("${BASH_REMATCH[@]}")
+      rest=${rest#*"${m[0]}"}
+      pr_merge 0 "${m[3]}" ${m[2]:+--repo "${m[2]}"}
+    done
+  done <<<"$2"
+}
+
 at_word=1
 for ((k = 0; k < ${#tokens[@]}; k++)); do
   t=${tokens[k]} word=0
@@ -344,9 +384,12 @@ for ((k = 0; k < ${#tokens[@]}; k++)); do
     tokenize "${args[*]:-}"
     tokens+=("$sep" "${ret[@]}")
     k=$((j - 1))
-  elif [[ $script_runners == *" $name "* ]]; then
+  elif [[ $shell_runners == *" $name "* ]]; then
     tokenize "${args[*]//[\"\'\\]/}"
     tokens+=("$sep" "${ret[@]}")
+    k=$((j - 1))
+  elif [[ $text_runners == *" $name "* ]]; then
+    texts+=("$name" "${args[*]:-}")
     k=$((j - 1))
   elif [[ $t == gh || $t == */gh ]]; then
     gh_call "$word" "${args[@]}"
@@ -355,4 +398,5 @@ for ((k = 0; k < ${#tokens[@]}; k++)); do
     k=$((m - 1))
   fi
 done
+for ((k = 0; k < ${#texts[@]}; k += 2)); do text_check "${texts[k]}" "${texts[k + 1]}"; done
 exit 0
