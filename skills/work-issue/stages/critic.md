@@ -21,7 +21,10 @@ change no code and push nothing; your stage comment is your only output.
    - `deferred`: observable only once the pull request exists. Write it in one of the only two
      forms you may use: `check: <name>` (a CI check) or `pr-body: <text>` (text in the PR body).
    A claim in another stage's comment is not evidence; re-run or re-read it yourself. Run
-   `{{syntax_check}}` and `{{smoke_test}}` in the worktree.
+   `{{syntax_check}}` and `{{smoke_test}}` in the worktree. Except: a `machine` criterion the
+   Tester's table records as met is `verified` by that row, without re-checking; judge the `test`
+   and `judgment` criteria. A check that misses its criterion's wording is a note for the issue's
+   author, not a REVISE item. Machine criteria the Tester skipped you check yourself.
 2. **Hard gates**: `{{hard_gates}}`.
 3. **The lens**, in this order: 1. correct; 2. tested at the layer the criterion names; 3. no
    history in comments; 4. no repeated or meaningful literal without a name; 5. no abstraction

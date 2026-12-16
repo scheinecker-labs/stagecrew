@@ -12,7 +12,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failures=0
 issue=5
-max_brief_bytes=5120
+max_brief_bytes=5376
 sets=(--set slug=example/project --set branch=feature/parser-5 --set worktree=/tmp/example-worktree
   --set run_file=/tmp/example-run.json --set config_file=/tmp/example-config.json)
 
@@ -107,6 +107,16 @@ says "critic: seventh lens item" "$critic" '6. nothing the criteria do not requi
   'a `file-length` finding is judged: REVISE when the growth is not needed by the criteria.'
 says "implementer: notes are hints" "$impl" \
   "The Validator's notes are hints; the acceptance criteria alone decide what to build."
+# AC: the rendered Critic brief accepts a machine criterion on the Tester's evidence.
+says "critic: machine criteria on evidence" "$critic" \
+  "Except: a \`machine\` criterion the Tester's table records as met is \`verified\` by that row, without re-checking;" \
+  'judge the `test` and `judgment` criteria.' \
+  "A check that misses its criterion's wording is a note for the issue's author, not a REVISE item." \
+  'Machine criteria the Tester skipped you check yourself.'
+says "tester: machine criteria by hand" "$work/out/tester-round-1.md" \
+  'Only when each has `write`, `maintain` or `admin`, run once in `/tmp/example-worktree`' \
+  'a criterion run misses its expectation (`criterion-fails`)' \
+  '`machine criteria not run: issue text not from a collaborator`'
 says "critic: old names" "$critic" 'For a renamed or removed name, search for the old name outside the diff.'
 says "critic: concrete case" "$critic" 'Every finding names a concrete case as `file:line`'
 says "critic: built-in review" "$critic" \
