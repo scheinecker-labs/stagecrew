@@ -61,7 +61,8 @@ run "this repository" 0 "$check_script" "$root"
 expect "this repository: stages" .stages \
   '{"validator":{"model":"sonnet","effort":"medium"},"implementer":{"model":"opus","effort":"high"},"tester":{"model":"sonnet","effort":"medium"},"critic":{"model":"opus","effort":"high"}}'
 expect "this repository: nothing missing" '[.missing, .invalid]' '[[],[]]'
-expect "this repository: implicit smoke layer" .standards.test_layers '[{"name":"smoke","command":"tests/run"}]'
+expect "this repository: declared test layers" .standards.test_layers \
+  '[{"name":"unit","command":"tests/run"},{"name":"integration","command":"bash tests/work-issue.test.sh"},{"name":"smoke","command":"scripts/config-check ."}]'
 
 dir=$(fixture complete .)
 run "complete" 0 "$check_script" "$dir"

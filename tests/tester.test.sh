@@ -54,7 +54,7 @@ base_repo() {
   local repo=$work/$1/repo
   mkdir -p "$repo"
   git -C "$repo" init --quiet -b "$base"
-  jq --arg linter "${3:-}" '.syntax_check = "./check" | .smoke_test = "./smoke" | .linter = $linter' \
+  jq --arg linter "${3:-}" 'del(.test_layers) | .syntax_check = "./check" | .smoke_test = "./smoke" | .linter = $linter' \
     "$root/stagecrew.json" >"$repo/stagecrew.json"
   write "$1" check '#!/usr/bin/env bash' 'exit 0'
   write "$1" smoke '#!/usr/bin/env bash' "$2"

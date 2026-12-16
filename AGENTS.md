@@ -1,35 +1,3 @@
----
-work-issue:
-  branch_pattern: "feature/<short>-<issue>"
-  default_branch: dev
-  pr_base: dev
-  commit_format: conventional
-  syntax_check: "tests/lint"
-  smoke_test: "tests/run"
-  test_globs:
-    - "tests/**/*.test.sh"
-  deploy_command: ""
-  linter: ""
-  docs_command: ""
-  models:
-    validator: sonnet
-    implementer: opus
-    tester: sonnet
-    critic: opus
-  hard_gates:
-    - "No direct commits to dev or main"
-    - "No secrets in the repository"
-    - "no_unconfigured_coauthors"
-    - "English only in code, comments, docs, issues, PRs and commits"
-    - "No reference to or dependency on another plugin or repository"
-    - "Code comments state what and why; never history, review rounds, issue numbers or ADR pointers"
-  default_oos:
-    - "Features outside init-agents, create-issue, work-issue and release notes"
-  ac_templates:
-    - "tests/lint and tests/run pass"
-    - "Every new or changed script has tests under tests/"
----
-
 # stagecrew
 
 ## Purpose
@@ -50,7 +18,7 @@ issue #1.
 - Bash scripts with `set -euo pipefail`; JSON output for anything another script or a stage reads.
 - A rule that can be computed lives in a script, not in skill text.
 - Decisions are recorded in the PR that makes them. An ADR under `docs/adr/` only when a contract
-  changes: an AGENTS.md field, a verdict, an exit code.
+  changes: a `stagecrew.json` field, a verdict, an exit code.
 
 ## Review rules
 
