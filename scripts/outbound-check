@@ -5,17 +5,19 @@
 #   form) and prints {findings: [{line, class}], unchecked: [class]}, never the matched text.
 #   Classes: credential, private-host, private-path (an absolute path), email (noreply addresses
 #   pass) and private-repo, checked only when <target-repo> is public:
-#   - a github.com URL naming a repository (its first segment none of GitHub's own routes), or a
-#     cross-repository reference (owner/repo followed by #<number> or @<sha>), that gh api
-#     repos/<owner>/<repo> reports private or answers with HTTP 404; any other lookup failure lists
-#     private-repo in unchecked;
+#   - a github.com URL naming a repository, or a cross-repository reference (owner/repo followed by
+#     #<number> or @<sha>), that gh api repos/<owner>/<repo> reports private, or answers with HTTP
+#     404 while gh api users/<owner> finds the owner; an owner answering 404 is no finding, any
+#     other lookup failure lists private-repo in unchecked;
 #   - a bare owner/repo, both parts valid GitHub names and not a path in the checkout (the git work
 #     tree of the current directory, else the directory), that gh api reports private; a 404 or any
 #     other failure of its lookup is ignored.
-#   An unknown or failed <target-repo>, or more than 20 lookups for one text, lists private-repo in
-#   unchecked.
+#   An unknown or failed <target-repo>, or more than 20 lookups for one text, owner lookups
+#   included, lists private-repo in unchecked.
 # --redact prints the text with each flagged passage replaced by [removed: <class>] and, when
-#   anything was replaced, a last line "outbound-check: <n> passages removed (<classes>)".
+#   anything was replaced, a last line "outbound-check: <n> passages removed (<classes>)". The
+#   passage of a private key runs from its BEGIN line through its END line, or to the end of the
+#   text when it has none.
 # --patterns prints {<class>: <regex>} for credential, private-host, private-path and email, which
 #   tests/gates/leak-scan applies too, and reads no stdin.
 # Exit: 0 clean, and always with --redact once printed; 1 findings; 3 unavailable (usage, jq missing).
@@ -27,7 +29,12 @@ command -v jq >/dev/null 2>&1 || unavailable "jq not found"
 # Names are spelled through character classes so this file never matches what it looks for.
 octet='(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
 last_two="\.$octet\.$octet"
-credential='gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|(AKIA|ASIA)[A-Z0-9]{16}|-----BEGIN[A-Z ]*PRIVATE KEY-----|[Bb]earer +[A-Za-z0-9._~+/=-]{20,}'
+key_begin='-----BEGIN[A-Z ]*PRIVATE KEY-----'
+key_end='-----END[A-Z ]*PRIVATE KEY-----'
+credential="gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|(AKIA|ASIA)[A-Z0-9]{16}|$key_begin|[Bb]earer +[A-Za-z0-9._~+/=-]{20,}"
+# A key's passage runs from its header through its END line, or to the end of the text.
+key_block="$key_begin([\\s\\S]*?$key_end|[\\s\\S]*)"
+credential_passage=${credential/"$key_begin"/"$key_block"}
 private_ipv4="(^|[^0-9.])(10\.$octet|172\.(1[6-9]|2[0-9]|3[01])|192\.168|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))$last_two([^0-9]|$)"
 # The suffix must end the name: settings.local.json and self.local_cache are not host names.
 host_end='([^A-Za-z0-9._-]|\.([^A-Za-z0-9]|$)|$)'
@@ -42,9 +49,7 @@ slug='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
 # repository of up to 100 letters, digits, '.', '_' and '-'.
 owner='(?<owner>[A-Za-z0-9](-?[A-Za-z0-9]){0,38})'
 repo_name='(?<repo>[A-Za-z0-9_.-]{0,99}[A-Za-z0-9_-])'
-# First segments of a github.com URL that are GitHub's own routes, never an account.
-github_routes='about|account|advisories|apps|codespaces|collections|contact|copilot|customer-stories|dashboard|discussions|enterprise|enterprises|events|explore|features|issues|join|login|logout|marketplace|new|notifications|organizations|orgs|pricing|pulls|readme|search|security|sessions|settings|signup|site|sponsors|stars|team|topics|trending|user-attachments|users|watching'
-url_mention="(?<![A-Za-z0-9.-])(https?://)?(www\\.)?github\\.com/(?!(?i:$github_routes)/)$owner/$repo_name(/[^\\s<>()\\[\\]\"\\x27\\x60]*)?"
+url_mention="(?<![A-Za-z0-9.-])(https?://)?(www\\.)?github\\.com/$owner/$repo_name(/[^\\s<>()\\[\\]\"\\x27\\x60]*)?"
 reference_mention="(?<![A-Za-z0-9_.~/@-])$owner/$repo_name(#[0-9]+|@[0-9a-f]{7,40})(?![A-Za-z0-9_])"
 bare_mention="(?<![A-Za-z0-9_.~/@-])$owner/$repo_name(?![A-Za-z0-9_/@-]|[.#][A-Za-z0-9_-])"
 not_found='HTTP 404'
@@ -67,12 +72,13 @@ text=$(cat; echo .)
 text=${text%.}
 checkout=$(git rev-parse --show-toplevel 2>/dev/null) || checkout=$PWD
 
-# Usage: visibility <owner/repo>; prints private, public, or 404 for HTTP 404; returns 1 on any other
-# failure.
-visibility() {
+# Usage: answer <api path>; prints private or public for a repository, found for an account, or 404
+# for HTTP 404; returns 1 on any other failure.
+answer() {
   local out
-  if out=$(gh api "repos/$1" 2>"$err_file" </dev/null); then
-    jq -er 'if .private == true then "private" elif .private == false then "public" else empty end' <<<"$out" 2>/dev/null
+  if out=$(gh api "$1" 2>"$err_file" </dev/null); then
+    jq -er 'if .private == true then "private" elif .private == false then "public"
+      elif type == "object" then "found" else empty end' <<<"$out" 2>/dev/null
   elif grep -qF "$not_found" "$err_file"; then
     echo 404
   else
@@ -80,22 +86,24 @@ visibility() {
   fi
 }
 
-# Usage: look <owner/repo>; sets state[<owner/repo>] to private, public, 404 or failed, once per
-# name, or returns 1 when the lookups for this text are used up.
+# Usage: look <api path>; sets state[<api path>] to its answer or failed, once per path, or returns 1
+# when the lookups for this text are used up.
 declare -A state=()
 lookups=0
 look() {
   [ -z "${state[$1]+set}" ] || return 0
   [ "$lookups" -lt "$max_lookups" ] || return 1
   lookups=$((lookups + 1))
-  state[$1]=$(visibility "$1") || state[$1]=failed
+  state[$1]=$(answer "$1") || state[$1]=failed
 }
 json_list() { jq -nc '$ARGS.positional' --args "$@"; }
 
 # One line per mention: "full <owner/repo>" for a URL or a reference, "bare <as written>" otherwise.
+# A key's body holds no mention: its slashes would spend lookups and send key material to GitHub.
 listed=$(jq -nr --arg t "$text" --arg url "$url_mention" --arg ref "$reference_mention" --arg bare "$bare_mention" \
-  "$mention"' ([$t | match($url, $ref; "g") | mention] | unique | .[] | "full \(.)"),
-  ([$t | match($bare; "g") | .string] | unique | .[] | "bare \(.)")')
+  --arg key "$key_block" "$mention"' ($t | gsub($key; "")) as $t
+  | ([$t | match($url, $ref; "g") | mention] | unique | .[] | "full \(.)"),
+    ([$t | match($bare; "g") | .string] | unique | .[] | "bare \(.)")')
 full=() bare=()
 while read -r form name; do
   case $form in
@@ -103,33 +111,41 @@ while read -r form name; do
     bare) [ -e "$checkout/$name" ] || bare+=("${name,,}") ;;
   esac
 done <<<"$listed"
-# A full mention answering 404 is flagged too; a bare one only when it is reported private.
+# A full mention is flagged when reported private, or when it answers 404 under an owner that
+# exists; a bare one only when it is reported private.
 flagged=() flagged_bare=() unchecked=()
 if [ "${#full[@]}" -gt 0 ] || [ "${#bare[@]}" -gt 0 ]; then
   err_file=$(mktemp)
   trap 'rm -f "$err_file"' EXIT
-  if [ -z "$target" ] || ! command -v gh >/dev/null 2>&1 || ! look "$target"; then
+  if [ -z "$target" ] || ! command -v gh >/dev/null 2>&1 || ! look "repos/$target"; then
     unchecked=("$repo_class")
-  elif [ "${state[$target]}" = failed ] || [ "${state[$target]}" = 404 ]; then
-    unchecked=("$repo_class")
-  elif [ "${state[$target]}" = public ]; then
+  elif [ "${state[repos/$target]}" = public ]; then
     for name in "${full[@]+"${full[@]}"}" "${bare[@]+"${bare[@]}"}"; do
-      look "$name" || { unchecked=("$repo_class"); break; }
+      look "repos/$name" || { unchecked=("$repo_class"); break; }
     done
     for name in "${full[@]+"${full[@]}"}"; do
-      case ${state[$name]:-} in
-        private | 404) flagged+=("$name") ;;
-        failed) unchecked=("$repo_class") ;;
+      answered=${state[repos/$name]:-} owner_path=users/${name%%/*}
+      if [ "$answered" = 404 ]; then
+        look "$owner_path" || { unchecked=("$repo_class"); continue; }
+        answered=owner-${state[$owner_path]}
+      fi
+      case $answered in
+        private | owner-found) flagged+=("$name") ;;
+        public | owner-404 | '') ;;
+        *) unchecked=("$repo_class") ;;
       esac
     done
     for name in "${bare[@]+"${bare[@]}"}"; do
-      [ "${state[$name]:-}" != private ] || flagged_bare+=("$name")
+      [ "${state[repos/$name]:-}" != private ] || flagged_bare+=("$name")
     done
+  elif [ "${state[repos/$target]}" != private ]; then
+    unchecked=("$repo_class")
   fi
 fi
 
 result=$(jq -nc --arg t "$text" --argjson p "$patterns" --arg noreply "$noreply_email" --arg url "$url_mention" \
   --arg ref "$reference_mention" --arg bare "$bare_mention" --arg repo_class "$repo_class" \
+  --arg credential "$credential_passage" --arg key_begin "$key_begin" --arg key_end "$key_end" \
   --argjson flagged "$(json_list "${flagged[@]+"${flagged[@]}"}")" \
   --argjson flagged_bare "$(json_list "${flagged_bare[@]+"${flagged_bare[@]}"}")" "$mention"'
   # A private-host match carries the character on either side that bounds the name, a private-path
@@ -150,22 +166,28 @@ result=$(jq -nc --arg t "$text" --argjson p "$patterns" --arg noreply "$noreply_
         else reduce $spans[] as $s (.; .[:$s.offset] + "[removed: \($class)]" + .[$s.offset + $s.length:])
           | go($n + ($spans | length)) end;
     go(0);
+  # A line with a key header that its END line does not follow is joined with the lines through
+  # that END line, or through the last line, so the key is one passage on the header line.
+  def logical_lines: reduce (split("\n") | to_entries[]) as $e ({lines: [], open: false};
+    if .open then .lines[(.lines | length) - 1].text += "\n" + $e.value | .open = ($e.value | test($key_end) | not)
+    else .lines += [{line: ($e.key + 1), text: $e.value}]
+      | .open = ($e.value | test("\($key_begin)(?!.*\($key_end))")) end) | .lines[];
   def checks: [
-    {class: "credential", re: $p.credential, flags: "", keep: false},
+    {class: "credential", re: $credential, flags: "", keep: false},
     {class: "private-host", re: $p["private-host"], flags: "i", keep: false},
     {class: "private-path", re: $p["private-path"], flags: "", keep: false},
     {class: "email", re: $p.email, flags: "i", keep: "noreply"},
     {class: $repo_class, re: $url, flags: "", keep: "public"},
     {class: $repo_class, re: $ref, flags: "", keep: "public"},
     {class: $repo_class, re: $bare, flags: "", keep: "not-private"}];
-  [$t | split("\n") | to_entries[] | .key as $i
-    | reduce checks[] as $c ({text: .value, hits: []};
+  [$t | logical_lines | .line as $n
+    | reduce checks[] as $c ({text, hits: []};
         (.text | scrub($c.class; $c.re; $c.flags;
           if $c.keep == "noreply" then .string | test($noreply; "i")
           elif $c.keep == "public" then mention | IN($flagged[]) | not
           elif $c.keep == "not-private" then mention | IN($flagged_bare[]) | not
           else false end)) as $r
-        | .text = $r.text | .hits += [range($r.n) | {line: ($i + 1), class: $c.class}])] as $lines
+        | .text = $r.text | .hits += [range($r.n) | {line: $n, class: $c.class}])] as $lines
   | [$lines[].hits[]] as $hits
   | {text: ([$lines[].text] | join("\n")), removed: ($hits | length),
      classes: (reduce checks[].class as $c ([]; if any($hits[]; .class == $c) and (IN(.[]; $c) | not) then . + [$c] else . end)),

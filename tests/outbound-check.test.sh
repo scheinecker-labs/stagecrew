@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: tests/outbound-check.test.sh
 # Runs scripts/outbound-check on texts built at runtime, with tests/stubs/gh serving the visibility
-# of the target and of the mentioned repositories. Every sample is assembled from parts, so this
+# of the target and of the mentioned repositories, and their owners. Every sample is assembled from parts, so this
 # file passes tests/gates/leak-scan itself.
 # Exit: 0 all passed, 1 a case failed.
 set -euo pipefail
@@ -46,13 +46,24 @@ visibility() {
     *) : >"$GH_STUB_DIR/api/repos/$1.$2" ;;
   esac
 }
-lookups() { { cat "$GH_STUB_DIR/calls" 2>/dev/null || true; } | grep -c '^api repos/' || true; }
+# Usage: account <owner> <found, or an HTTP status>; the stub's answer for the account.
+account() {
+  mkdir -p "$GH_STUB_DIR/api/users"
+  rm -f "$GH_STUB_DIR/api/users/$1".*
+  case $2 in
+    found) jq -n --arg l "$1" '{login: $l}' >"$GH_STUB_DIR/api/users/$1.json" ;;
+    *) : >"$GH_STUB_DIR/api/users/$1.$2" ;;
+  esac
+}
+lookups() { { cat "$GH_STUB_DIR/calls" 2>/dev/null || true; } | grep -cE '^api (repos|users)/' || true; }
+key_begin=$(printf -- '-----%s %s PRIVATE KEY-----' BEGIN OPENSSH)
+key_end=$(printf -- '-----%s %s PRIVATE KEY-----' END OPENSSH)
 
 mkdir -p "$GH_STUB_DIR"
 visibility "$target" false
 samples=(
   "credential|token $(printf 'gh%s_%s' p "$(repeat A 36)") here"
-  "credential|$(printf -- '-----BEGIN %s PRIVATE KEY-----' RSA)"
+  "credential|$key_begin"$'\nb3BlbnNzaC1rZXktdjEAAAAA\n'"$key_end"
   "credential|Authorization: $(printf '%s %s' Bearer "$(repeat c 32)")"
   "private-host|ping $(ip 192 168 1 1) now"
   "private-host|ssh $(printf '%s.%s.%s' box tail0 ts.net) next"
@@ -105,10 +116,35 @@ run "target private" 0 "see $url" "$target"
 expect "target private" . '{"findings":[],"unchecked":[]}'
 visibility "$target" false
 
-# AC: the lookup answering HTTP 404 counts as private.
+# AC: the lookup answering HTTP 404 counts as private under an owner the stub finds, and is no
+# finding under an owner it does not find.
 visibility example/gone 404
-run "lookup 404" 1 "see $(printf '%s/%s#%s' example gone 9)" "$target"
-expect "lookup 404" .findings '[{"line":1,"class":"private-repo"}]'
+account example found
+run "lookup 404, owner found" 1 "see $(printf '%s/%s#%s' example gone 9)" "$target"
+expect "lookup 404, owner found" . '{"findings":[{"line":1,"class":"private-repo"}],"unchecked":[]}'
+visibility nobody/gone 404
+account nobody 404
+run "lookup 404, owner 404" 0 "see $(printf 'https://%s/%s/%s' github.com nobody gone)" "$target"
+expect "lookup 404, owner 404" . '{"findings":[],"unchecked":[]}'
+account nobody 500
+run "lookup 404, owner lookup fails" 0 "see $(printf 'https://%s/%s/%s' github.com nobody gone)" "$target"
+expect "lookup 404, owner lookup fails" . '{"findings":[],"unchecked":["private-repo"]}'
+
+# AC: a private-key block is removed from its BEGIN through its END line, or to the end of the text
+# when it has none; its body is not looked up.
+key=$'key:\n'"$key_begin"$'\nAAAA+example/secret\nBBBB==\n'"$key_end"$'\nafter'
+rm -f "$GH_STUB_DIR/calls"
+run "key block" 1 "$key" "$target"
+expect "key block" . '{"findings":[{"line":2,"class":"credential"}],"unchecked":[]}'
+[ "$(lookups)" -eq 0 ] || fail "key block: $(lookups) lookups"
+run "key block redacted" 0 "$key" "$target" --redact
+[ "$out" = $'key:\n[removed: credential]\nafter\noutbound-check: 1 passages removed (credential)' ] \
+  || fail "key block redacted: output is
+$out"
+run "key block without END redacted" 0 $'key:\n'"$key_begin"$'\nAAAA\nBBBB==' "$target" --redact
+[ "$out" = $'key:\n[removed: credential]\noutbound-check: 1 passages removed (credential)' ] \
+  || fail "key block without END redacted: output is
+$out"
 
 # AC: any other lookup failure lists private-repo in unchecked, exit 0 for an otherwise clean text.
 for status in 403 500; do
@@ -150,17 +186,27 @@ for count in 19 25; do
   rm -f "$GH_STUB_DIR/calls"
   run "$count mentions" 0 "$(mentions "$count")" "$target"
   [ "$(lookups)" -eq 20 ] || fail "$count mentions: $(lookups) lookups, want 20"
+  [ "$count" -ne 19 ] || expect "exactly 20 lookups" . '{"findings":[],"unchecked":[]}'
 done
 expect "more than 20 lookups" . '{"findings":[],"unchecked":["private-repo"]}'
+# An owner lookup counts too: the target, 19 repositories and the owner of the one answering 404.
+rm -f "$GH_STUB_DIR/calls"
+run "owner lookup past the cap" 0 "$(mentions 18)$(printf '%s/%s#%s' example gone 9)" "$target"
+expect "owner lookup past the cap" . '{"findings":[],"unchecked":["private-repo"]}'
+[ "$(lookups)" -eq 20 ] || fail "owner lookup past the cap: $(lookups) lookups, want 20"
 
-# A github.com URL under one of GitHub's own routes, or on a host below github.com, names no
-# repository and is not looked up; nor is a relative path with a home segment a private path.
+# A page of GitHub itself, whose first segment is no account, is no finding; a URL on a host below
+# github.com is not looked up; nor is a relative path with a home segment a private path.
+for page in user-attachments/assets orgs/example; do
+  visibility "$page" 404
+  account "${page%/*}" 404
+done
 rm -f "$GH_STUB_DIR/calls"
 no_repository=$(printf 'https://%s\n' github.com/user-attachments/assets/1a2b github.com/orgs/example/projects/1 \
   gist.github.com/alice/0123abcd api.github.com/repos/example/gone)
 run "no repository named" 0 "$no_repository"$'\n'"see frontend/src/pages/home/hero/Hero.tsx" "$target"
 expect "no repository named" . '{"findings":[],"unchecked":[]}'
-[ "$(lookups)" -eq 0 ] || fail "no repository named: $(lookups) lookups"
+grep -qE '^api repos/(alice|repos)/' "$GH_STUB_DIR/calls" && fail "no repository named: a host below github.com looked up"
 
 # AC: --patterns prints the four shared classes as JSON.
 out=$("$check" --patterns </dev/null)

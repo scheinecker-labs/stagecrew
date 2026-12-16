@@ -34,7 +34,7 @@ reason() { jq -r '.hookSpecificOutput.permissionDecisionReason // empty' <<<"$ou
 # Usage: denied <name> <attempt>; the last decision is a deny naming the line, the class and the attempt.
 denied() {
   [ "$(decision)" = deny ] || fail "$1: decision is '$(decision)', want deny: $out"
-  [[ $(reason) == *"attempt $2 of 3"*"line 2: private-path"* ]] || fail "$1: reason: $(reason)"
+  [[ $(reason) == "stagecrew outbound check"*"attempt $2 of 3"*"line 2: private-path"* ]] || fail "$1: reason: $(reason)"
 }
 
 # Usage: undecided <name>; the hook printed no decision.
@@ -62,6 +62,16 @@ hook "attempt 3" "$post_file"
 [ "$(<"$work/cwd/body.md")" = "$redacted" ] || fail "attempt 3: body file holds
 $(<"$work/cwd/body.md")"
 [[ $(jq -r '.hookSpecificOutput.additionalContext' <<<"$out") == *"(private-path)"* ]] || fail "attempt 3: no note naming the class: $out"
+
+# AC: on attempt 3 a text ending with an audit line keeps it last, the outbound-check line above it.
+audit="model: opus, effort: high, stage: critic, verdict: APPROVE"
+body "$finding"$'\n\n'"$audit"
+for attempt in 1 2 3; do hook "audit line, attempt $attempt" "$post_file" audit; done
+[ "$(decision)" = allow ] || fail "audit line: decision is '$(decision)', want allow: $out"
+[ "$(<"$work/cwd/body.md")" = $'first line\nsee [removed: private-path]notes\n\noutbound-check: 1 passages removed (private-path)\n'"$audit" ] \
+  || fail "audit line: body file holds
+$(<"$work/cwd/body.md")"
+[[ $(jq -r '.hookSpecificOutput.additionalContext' <<<"$out") == *"(private-path)" ]] || fail "audit line: note: $out"
 
 # AC: a clean text after a finding is allowed and resets the count.
 body "$finding"

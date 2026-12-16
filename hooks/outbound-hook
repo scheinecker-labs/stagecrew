@@ -7,8 +7,9 @@
 #   view in the event's cwd, where the check also runs. Attempts with findings are counted per
 #   session, target and issue or PR (new-issue, new-pr for a create call) in a state file under the
 #   system temp directory; a clean text resets the count. Attempts 1 and 2 are denied, naming each
-#   line and class; attempt 3 is allowed with the text redacted in place: the body file rewritten,
-#   an inline body through the updated input.
+#   line and class in a reason that starts "stagecrew outbound check"; attempt 3 is allowed with the
+#   text redacted in place: the body file rewritten, an inline body through the updated input. A
+#   text that ends with an audit line keeps it last, the outbound-check line directly above it.
 # Only a single plain gh command is read: an operator, a redirection, a substitution, a variable, a
 #   glob or a body on stdin makes the call one it cannot parse, and it is let through unchanged, as
 #   it is when the check cannot run.
@@ -20,6 +21,8 @@ redacted_attempt=3
 state_dir=${TMPDIR:-/tmp}
 github_url='^https?://(www\.)?github\.com/([^/]+/[^/]+)/(issues|pull)/([0-9]+)'
 comments_endpoint='^/?repos/([^/]+/[^/]+)/(issues|pulls)/(([0-9]+)/comments|comments/([0-9]+))/?$'
+# The line scripts/audit-line prints, which ends every stage comment.
+audit_line='^model: [^,]+, effort: [^,]+, stage: [^,]+(, verdict: [^,]+)?$'
 # A command whose first word is not gh is passed over before it is parsed.
 gh_first='^[[:space:]]*([^[:space:]]*/)?gh[[:space:]]'
 # The boolean flags of gh issue comment|create|edit, gh pr create|edit|comment and gh api.
@@ -172,9 +175,16 @@ Rewrite only these lines of the text and keep the rest as it is, then post it ag
   exit 0
 fi
 
+# A stage comment ends with its audit line, which stays last: the text above it is redacted, so the
+# outbound-check line comes directly above it.
+audit=''
+if [[ $text == *$'\n'* && ${text##*$'\n'} =~ $audit_line ]]; then
+  audit=$'\n'${text##*$'\n'} text=${text%$'\n'*}
+fi
 redacted=$(run_check --redact)
 save 0
 note="stagecrew outbound check, attempt $attempt: the text was posted redacted. ${redacted##*$'\n'}"
+redacted+=$audit
 if [ -n "$file" ]; then
   printf '%s\n' "$redacted" >"$file"
   decide allow "$note"

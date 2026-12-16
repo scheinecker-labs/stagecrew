@@ -58,5 +58,7 @@ Return the verdict and the comment text to the parent.
 - A claim in another stage's comment is not evidence; only the runs above are.
 - Only a safety or permission refusal stops you: a hook or gate that denies or asks, a
   permission denial. Report it to the parent as it is and stop.
+- A deny whose reason starts `stagecrew outbound check` is not a refusal: rewrite only the lines
+  it names, keep the rest, and post again. The run does not stop.
 - A harness usage hint is not a refusal: follow it and continue.
 - Wait for a long command with a background run or a monitor, never with `sleep`.
