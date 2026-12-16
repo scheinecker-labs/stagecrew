@@ -197,6 +197,43 @@ run "init without a config" 3 env STAGECREW_TMP_DIR="$work/no-config" "$run_stat
 run "run-state without a tmp dir" 3 env -u STAGECREW_TMP_DIR "$run_state" wait-start
 [ "$stage_actions" -ge 10 ] || fail "only $stage_actions stage actions were checked for model and effort"
 
+# Usage: visual_sequence <name> <want-jq-compact> <stage:verdict>...; as sequence, on a run whose
+# config carries a visual block.
+visual_sequence() {
+  local name=$1 want=$2 pair
+  shift 2
+  fresh "$name" "$work/visual-config.json"
+  for pair in "$@"; do
+    run "$name: record $pair" 0 "$run_state" record "${pair%%:*}" "${pair#*:}"
+  done
+  step
+  expect "$name" '[.action, .stage, .reason, .round, .revise_left]' "$want"
+}
+mkdir -p "$work/visual"
+jq '.visual = {start: "npm start", url: "http://localhost:3000", pages: ["/"]}' "$root/stagecrew.json" \
+  >"$work/visual/stagecrew.json"
+"$root/scripts/config-check" "$work/visual" >"$work/visual-config.json"
+to_visual=(validator:GO implementer:PASS tester:PASS)
+# AC: with stages.visual, a Tester PASS dispatches the visual stage.
+visual_sequence visual-after-tester "[\"dispatch\",\"visual\",\"tester PASS\",1,$revise_cap]" "${to_visual[@]}"
+expect "visual: brief, model and effort of the critic" '[.brief, .model, .effort]' \
+  "$(jq -c '["skills/work-issue/stages/visual.md", .models.critic, .efforts.critic]' "$root/stagecrew.json")"
+# AC: a visual FAIL starts a new round at the Implementer.
+visual_sequence visual-fail "[\"dispatch\",\"implementer\",\"visual FAIL\",2,$((revise_cap - 1))]" \
+  "${to_visual[@]}" visual:FAIL
+# AC: a visual PASS and a visual UNAVAILABLE lead to the Critic.
+for verdict in PASS UNAVAILABLE; do
+  visual_sequence "visual-$verdict" "[\"dispatch\",\"critic\",\"visual $verdict\",1,$revise_cap]" \
+    "${to_visual[@]}" "visual:$verdict"
+done
+run "visual: critic APPROVE after the visual stage" 0 "$run_state" record critic APPROVE
+step
+expect "visual: the closer follows" '[.action, .stage]' '["script","closer"]'
+# AC: without stages.visual, a Tester PASS leads to the Critic.
+sequence no-visual "[\"dispatch\",\"critic\",\"tester PASS\",1,$revise_cap]" "${to_visual[@]}"
+run "no visual: a visual verdict is refused" 2 "$run_state" record visual PASS
+[[ $err == *"next-step names critic, not visual"* ]] || fail "no visual: stderr: $err"
+
 fresh audit
 step
 model=$(jq -r .model <<<"$out") effort=$(jq -r .effort <<<"$out")
@@ -236,6 +273,9 @@ run "audit-line tester unknown verdict" 3 "$audit_line" tester --model script --
 run "audit-line half script for a dispatched stage" 3 "$audit_line" tester --model script --effort medium
 run "audit-line model for the scripted stage" 3 "$audit_line" closer --model opus --effort high
 run "audit-line unknown verdict" 3 "$audit_line" critic --model opus --effort high --verdict GO
+run "audit-line visual stage" 0 "$audit_line" visual --model opus --effort high --verdict UNAVAILABLE --round 1
+[ "$out" = "model: opus, effort: high, stage: visual, verdict: UNAVAILABLE, round: 1" ] || fail "audit-line visual: $out"
+run "audit-line visual scripted" 3 "$audit_line" visual --model script --effort script
 run "audit-line unknown stage" 3 "$audit_line" reviewer --model opus --effort high
 
 [ "$failures" -eq 0 ] && echo "next-step: all passed"

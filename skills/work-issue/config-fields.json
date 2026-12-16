@@ -3,7 +3,8 @@
   "labels": { "rethink": "needs-rethink", "merge_approved": "merge:approved" },
   "markers": { "critic_items": "### Actionable items", "implementer_summary": "Summary:" },
   "loop": {
-    "order": ["validator", "implementer", "tester", "critic", "closer"],
+    "order": ["validator", "implementer", "tester", "visual", "critic", "closer"],
+    "optional": ["visual"],
     "revise_to": "implementer",
     "script": "script",
     "unset_effort": "default",
@@ -12,6 +13,7 @@
       "validator": { "GO": "next", "STOP": "stop" },
       "implementer": { "PASS": "next", "STOP": "stop" },
       "tester": { "PASS": "next", "FAIL": "revise", "ERROR": "stop", "UNAVAILABLE": "fallback" },
+      "visual": { "PASS": "next", "FAIL": "revise", "UNAVAILABLE": "next" },
       "critic": { "APPROVE": "next", "REVISE": "revise", "ESCALATE": "stop" },
       "closer": { "merged": "done", "ci-failed": "revise", "failed": "stop" }
     }
@@ -41,6 +43,9 @@
     { "name": "efforts.implementer", "mandatory": false, "type": "effort", "default": null },
     { "name": "efforts.tester", "mandatory": false, "type": "effort", "default": null },
     { "name": "efforts.critic", "mandatory": false, "type": "effort", "default": null },
+    { "name": "visual", "mandatory": false, "type": "visual_block", "default": null },
+    { "name": "models.visual", "mandatory": false, "type": "model", "default": null },
+    { "name": "efforts.visual", "mandatory": false, "type": "effort", "default": null },
     { "name": "revise_cap", "mandatory": false, "type": "positive_integer", "default": 3 },
     { "name": "wallclock_min", "mandatory": false, "type": "positive_integer", "default": 240 },
     { "name": "ci_poll_cap_min", "mandatory": false, "type": "positive_integer", "default": 30 },

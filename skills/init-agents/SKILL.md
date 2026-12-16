@@ -18,7 +18,7 @@ allowed models are in `skills/work-issue/config-fields.json`.
 2. If `<repo-path>/stagecrew.json` exists, it keeps every value it has and is never rewritten
    from the template. When it has no `test_layers`, ask the question of step 4 and add only that
    answer to the file; when it has `test_layers`, leave the file as it is. Either way, skip
-   steps 3 and 5 and the writing in step 6, and go on with the `config-check` run in step 6.
+   steps 3, 5 and 6 and the writing in step 7, and go on with the `config-check` run in step 7.
 3. Propose a value for every `{{<field>}}` of `stagecrew.json.template` outside `rules` from
    what step 1 found; the user confirms or edits each. No field names a person: a loop commits
    and merges as whoever runs it. Add an optional field only when the user names a value for it.
@@ -36,14 +36,19 @@ allowed models are in `skills/work-issue/config-fields.json`.
    test. With a command, the entry is `{"rule": ..., "check": <command>}`. Without one, record
    `"check": "none"` and ask for the reason no tool can check it: `{"rule": ..., "check":
    "none", "reason": ...}`. The answer is `rules`; with no rule named, there is no `rules`.
-6. For a new file, write `<repo-path>/stagecrew.json`: the template with every field placeholder
-   filled, plus the optional fields the user named in step 3, plus `test_layers` from step 4.
+6. Ask whether the repository has a user interface. If so, ask for the command that starts the
+   application in the foreground from the repository root, its base URL and the paths of the
+   pages to open, and propose each from what step 1 found. The answer is `visual`,
+   `{"start": ..., "url": ..., "pages": [...]}`; without a user interface, there is no `visual`.
+7. For a new file, write `<repo-path>/stagecrew.json`: the template with every field placeholder
+   filled, plus the optional fields the user named in step 3, plus `test_layers` from step 4,
+   plus `visual` from step 6.
    Its `rules` holds one entry per rule from step 5, in the form the template shows for it, and
    is left out with no rule.
    Run `scripts/config-check <repo-path>`; on exit 2, list every missing and invalid field and do not
    finish. Fix them with the user and run it again; in an existing file, change only those
    fields. On exit 3, show its stderr line and do not finish.
-7. Write `<repo-path>/AGENTS.md` from `AGENTS.md.template`: replace `{{repository}}` with the
+8. Write `<repo-path>/AGENTS.md` from `AGENTS.md.template`: replace `{{repository}}` with the
    repository's name and each instruction line with plain prose about this repository. An existing `AGENTS.md` is kept; propose its missing
    sections instead.
-8. Report the written files. Commit them only when the user asks.
+9. Report the written files. Commit them only when the user asks.

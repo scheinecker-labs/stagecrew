@@ -136,6 +136,36 @@ expect "rule shapes: each refused with its index" '.invalid | map(.problem)' \
 run "rules not a list" 2 "$check_script" "$(fixture rules-object '.rules = {"rule": "Gate", "check": "make lint"}')"
 expect "rules not a list: refused" '.invalid | map(.field)' '["rules"]'
 
+# AC: a valid visual block is read as declared; each missing or empty key, an extra key, a url
+# without scheme and a page without leading / is refused, naming the key.
+visual='{"start": "npm start", "url": "http://localhost:3000", "pages": ["/", "/about"]}'
+dir=$(fixture visual ".visual = $visual")
+run "visual block" 0 "$check_script" "$dir"
+expect "visual block: in the standards" .standards.visual "$(jq -c . <<<"$visual")"
+run "no visual block" 0 "$check_script" "$(fixture no-visual .)"
+expect "no visual block: null" .standards.visual null
+# Usage: visual_refused <name> <jq-filter on the block> <want-problem>; the edited block exits 2 with
+# exactly that one problem on field visual.
+visual_refused() {
+  local dir
+  dir=$(fixture "visual-$1" ".visual = ($visual | $2)")
+  run "visual $1" 2 "$check_script" "$dir"
+  expect "visual $1: refused, naming the key" '[.invalid, .standards]' \
+    "[[{\"field\":\"visual\",\"problem\":$(jq -n --arg p "$3" '$p')}],null]"
+}
+for key in start url pages; do
+  visual_refused "missing-$key" "del(.$key)" "visual.$key: missing"
+done
+visual_refused empty-start '.start = ""' "visual.start: expected a non-empty command"
+visual_refused empty-url '.url = ""' "visual.url: expected a URL starting with http:// or https://"
+visual_refused empty-pages '.pages = []' "visual.pages: expected a non-empty list of paths"
+visual_refused extra-key '.port = 3000' "visual.port: unexpected key"
+visual_refused url-without-scheme '.url = "localhost:3000"' "visual.url: expected a URL starting with http:// or https://"
+visual_refused page-without-slash '.pages = ["/", "about"]' "visual.pages: entry 1: expected a path starting with /"
+visual_refused start-not-a-string '.start = ["npm", "start"]' "visual.start: expected a non-empty command"
+run "visual not an object" 2 "$check_script" "$(fixture visual-string '.visual = "npm start"')"
+expect "visual not an object: refused" .invalid '[{"field":"visual","problem":"expected {start, url, pages}"}]'
+
 dir=$(fixture two-missing 'del(.pr_base, .models.tester)')
 run "two mandatory fields missing" 2 "$check_script" "$dir"
 expect "two missing: both named" .missing '["pr_base","models.tester"]'
