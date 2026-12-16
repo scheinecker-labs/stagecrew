@@ -543,6 +543,89 @@ c='gh pr merge 6'; bash -c "$c"
 source <(echo "gh pr merge 6")
 CASES
 
+# python, python3, node, perl and ruby run code that is not shell: their arguments and a heredoc fed to
+# them are searched as text. Criterion: a $ line and a gh api call that does not merge are allowed.
+hook_cases 0 <<'CASES'
+python3 <<'EOF'
+$key_begin gh api repos/o/r/issues/1/comments
+EOF
+---
+python3 - <<'EOF'
+import subprocess
+$key_begin = subprocess.run(["gh", "api", "repos/o/r/issues/1/comments"])
+EOF
+---
+cat <<'EOF' | python3
+$key_begin gh api repos/o/r/issues/1/comments
+EOF
+---
+node -e 'const $x = "gh api repos/o/r/pulls/6"; console.log($x)'
+---
+ruby -e '$stdout.puts `gh api repos/o/r/issues/1/comments`'
+CASES
+
+# Criterion: a merge with a PR number found in a script goes to the gate, which refuses PR 6.
+hook_cases 2 "PR 6 in $repo: merge-gate: refused" <<'CASES'
+python3 <<'EOF'
+import subprocess
+subprocess.run(["gh", "pr", "merge", "6"])
+EOF
+---
+node -e "require('child_process').execSync('gh api -X PUT repos/o/r/pulls/6/merge')"
+---
+python3 <<'EOF'
+$key_begin = 1
+os.system("gh pr --repo o/r merge 6 --squash")
+EOF
+---
+ruby -e 'system("gh api -X PUT /REPOS/O/R/PULLS/6/MERGE?merge_method=squash")'
+---
+cat <<'EOF' | python3 | bash
+gh pr merge 6
+EOF
+CASES
+: >"$GH_STUB_DIR/calls"
+event "node -e \"require('child_process').execSync('gh api -X PUT repos/o/r/pulls/6/merge')\""
+run "hook: node api merge names its repository" 2 "$hook"
+grep -qx 'pr view 6 --repo o/r --json number,url' "$GH_STUB_DIR/calls" \
+  || fail "hook: node api merge names its repository: calls $(<"$GH_STUB_DIR/calls")"
+
+# Criterion: a merge without a PR number found in a script is denied and named.
+hook_cases 2 "mergePullRequest" <<'CASES'
+perl <<'EOF'
+my $q = 'mutation { mergePullRequest(input: {pullRequestId: "x"}) { clientMutationId } }';
+system("gh", "api", "graphql", "-f", "query=$q");
+EOF
+CASES
+hook_cases 2 "a merge in a python3 script cannot be checked: repos/o/r/merges; run gh pr merge as a shell command" <<'CASES'
+python3 -c "import os; os.system('gh api repos/o/r/merges -f base=dev -f head=feature/x')"
+CASES
+hook_cases 2 "a merge in a python script cannot be checked: gh pr merge without a PR number" <<'CASES'
+python <<'EOF'
+subprocess.run(["gh", "pr", "merge", number, "--squash"])
+EOF
+CASES
+
+# Criterion: ssh and su, shell commands, and bash stay with the shell rules.
+hook_cases 2 "PR 6 in $repo: merge-gate: refused" <<'CASES'
+ssh host 'gh pr merge 6'
+---
+su -c 'gh pr merge 6'
+CASES
+hook_cases 2 "cannot check what" <<'CASES'
+$x && echo "gh pr merge 6"
+---
+c="import os; os.system('gh pr merge 6')"; python3 <<< "$c"
+---
+bash <<'EOF'
+$key_begin gh api repos/o/r/issues/1/comments
+EOF
+---
+ssh host <<'EOF'
+$key_begin gh api repos/o/r/issues/1/comments
+EOF
+CASES
+
 # A branch merge names no PR to check.
 hook_cases 2 "a branch merge has no PR to check" <<'CASES'
 gh api repos/example/project/merges -f base=dev -f head=feature/x
@@ -666,6 +749,10 @@ event "out=\"\$(gh pr merge 5 --squash)\""
 run "hook: quoted merge passing" 0 "$hook"
 event "gh pr --repo=$repo merge 5 --squash"
 run "hook: repository before the subcommand passing" 0 "$hook"
+event "python3 <<'EOF'${nl}subprocess.run([\"gh\", \"pr\", \"merge\", \"5\"])${nl}EOF"
+run "hook: python3 merge passing" 0 "$hook"
+event "node -e \"execSync('gh api -X PUT repos/$repo/pulls/5/merge')\""
+run "hook: node api merge passing" 0 "$hook"
 : >"$GH_STUB_DIR/calls"
 event "gh pr merge 5 --squash --body \"\$(cat <<'EOF'${nl}feat: x \"y\"${nl}EOF${nl})\" -R $repo"
 run "hook: arguments after a substitution" 0 "$hook"
