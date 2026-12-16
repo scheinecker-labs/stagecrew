@@ -3,23 +3,37 @@
 # Reports, on the lines git diff <base>...<head> adds: comments matching history_marker, literals
 #   added min_repeats times or more (the empty strings "" and '' not counted), the comment-to-code
 #   ratio per file and in total. Comment syntax comes from the file extension (syntax_by_extension);
-#   other files are skipped. Prints
-#   {findings: [{file, line, kind, detail}], ratio: {total, files: {<file>: <ratio>}}, skipped}.
+#   other files are skipped for these. In every file: a suppression directive without a reason of
+#   reason_words words on its line, in a comment line above, or in a SuppressMessage Justification.
+#   Per file: a rename, and with max_file_lines in <repo-path>/stagecrew.json a file over the limit
+#   at <head> that has more lines than at <base>. Prints {findings: [{file, line, kind, detail}],
+#   ratio: {total, files: {<file>: <ratio>}}, skipped}; line is null for a whole-file finding.
 # Exit: 0 report printed, findings included; 3 unavailable, one line on stderr only.
 set -euo pipefail
 usage="usage: diff-smells <repo-path> <base> <head>"
 history_kind=history
 literal_kind=repeated-literal
+suppression_kind=suppression
+length_kind=file-length
+rename_kind=rename
 history_marker='\bround [0-9]+|\bpreviously\b|\bno longer\b|#[0-9]+|\badr[- ]?[0-9]+|docs/adr/'
 min_repeats=3
 ignored_numbers='0 1'
-syntax_by_extension='sh:sh bash:sh py:py js:c mjs:c cjs:c jsx:c ts:c tsx:c mts:c cts:c go:c'
+syntax_by_extension='sh:sh bash:sh py:py js:c mjs:c cjs:c jsx:c ts:c tsx:c mts:c cts:c go:c cs:c'
+# Separated by "|". A directive ending in "(" takes its rule codes up to the closing parenthesis.
+directives='#pragma warning disable|SuppressMessage(|eslint-disable|@ts-ignore|@ts-expect-error|# noqa|# type: ignore|pylint: disable|shellcheck disable|//nolint|#[allow('
+uncoded_directives='@ts-ignore|@ts-expect-error'
+reason_words=3
+justification='Justification[ \t]*=[ \t]*[@$]*"[^"]'
+comment_marker='^[ \t]*(#|//|--|/[*]|[*])'
+config_name=stagecrew.json
 # A shell string that is one parameter expansion, such as "$x" or "${x}", names a value already.
 shell_expansion='^[$]([A-Za-z_][A-Za-z0-9_]*|[{][^}]*[}]|[0-9@*#?$!-])$'
 
 unavailable() { echo "diff-smells: unavailable: $1" >&2; exit 3; }
 [ "$#" -eq 3 ] || unavailable "$usage"
 repo=$1 base=$2 head=$3
+case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 for tool in git jq; do command -v "$tool" >/dev/null 2>&1 || unavailable "$tool not found"; done
 git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || unavailable "not a git repository: $repo"
 for ref in "$base" "$head"; do
@@ -27,6 +41,11 @@ for ref in "$base" "$head"; do
 done
 
 git -C "$repo" merge-base "$base" "$head" >/dev/null 2>&1 || unavailable "no merge base of $base and $head"
+max_lines=''
+if [ -f "$repo/$config_name" ]; then
+  config=$("$here/config-check" "$repo" 2>/dev/null) || unavailable "config-check failed on $repo"
+  max_lines=$(jq -r '.standards.max_file_lines // empty' <<<"$config")
+fi
 
 # Tool stderr is discarded so that exit 3 prints exactly the one unavailable line.
 diff_failed="git diff $base...$head failed"
@@ -34,6 +53,9 @@ diff_args=(-c core.quotePath=false -C "$repo" diff --no-color --no-ext-diff --no
   --src-prefix=a/ --dst-prefix=b/ "$base...$head")
 names=$(git "${diff_args[@]}" --name-only --diff-filter=d 2>/dev/null) || unavailable "$diff_failed"
 patch=$(git "${diff_args[@]}" -U0 2>/dev/null) || unavailable "$diff_failed"
+# One line of context gives the line above each added line.
+context_patch=$(git "${diff_args[@]}" -U1 2>/dev/null) || unavailable "$diff_failed"
+changes=$(git "${diff_args[@]}" -M --name-status --diff-filter=d 2>/dev/null) || unavailable "$diff_failed"
 mapfile -t name_list <<<"$names"
 
 # One record per added line of a supported file, "A file line comment-only non-blank comment-text",
@@ -111,11 +133,87 @@ records=$(awk -v table="$syntax_by_extension" -v expansion="$shell_expansion" '
     line++
   }' 2>/dev/null <<<"$patch") || unavailable "cannot parse the diff"
 
+# One record per added line, in any file, whose suppression directive has no reason,
+# "S file line directive".
+suppressions=$(awk -v directive_list="$directives" -v uncoded_list="$uncoded_directives" \
+  -v min_words="$reason_words" -v justification="$justification" -v marker="$comment_marker" '
+  BEGIN {
+    n_directives = split(directive_list, directive, "|")
+    n = split(uncoded_list, names, "|")
+    for (i = 1; i <= n; i++) uncoded[names[i]] = 1
+  }
+  function words_in(s,   n, tok, i, words) {
+    n = split(s, tok, /[ \t]+/); words = 0
+    for (i = 1; i <= n; i++) if (tok[i] ~ /[A-Za-z0-9]/) words++
+    return words
+  }
+  function first_directive(t,   i, k, at, found) {
+    at = 0; found = ""
+    for (i = 1; i <= n_directives; i++) {
+      k = index(t, directive[i])
+      if (k && (!at || k < at)) { at = k; found = directive[i] }
+    }
+    return found
+  }
+  # Words after directive d and its rule codes: a token glued to d ("//nolint:errcheck",
+  # "disable=SC2086"), then tokens holding a digit or code punctuation, until the first plain word or
+  # a comment marker. A token without a letter or digit is a separator, not a word.
+  function reason_count(t, d,   rest, k, coded, n, tok, i, words) {
+    rest = substr(t, index(t, d) + length(d))
+    coded = !(d in uncoded)
+    if (d ~ /\($/) { k = index(rest, ")"); rest = k ? substr(rest, k + 1) : ""; coded = 0 }
+    if (coded) sub(/^[^ \t]+/, "", rest)
+    n = split(rest, tok, /[ \t]+/); words = 0
+    for (i = 1; i <= n; i++) {
+      if (tok[i] !~ /[A-Za-z0-9]/) { if (tok[i] ~ /^(#|\/\/|--|\/\*)$/) coded = 0; continue }
+      if (coded && tok[i] ~ /[0-9_=.,()-]|\/|\[|\]/) continue
+      coded = 0; words++
+    }
+    return words
+  }
+  function commented(s) { return match(s, marker) && words_in(substr(s, RLENGTH + 1)) >= min_words }
+  /^diff --git / { header = 1; file = ""; next }
+  header && /^\+\+\+ / { file = (substr($0, 5) == "/dev/null") ? "" : substr($0, 7); sub(/\t$/, "", file); next }
+  /^@@ / { header = 0; above = ""; match($0, /\+[0-9]+/); line = substr($0, RSTART + 1, RLENGTH - 1) + 0; next }
+  header || !/^[ +]/ { next }
+  {
+    t = substr($0, 2); d = (/^\+/) ? first_directive(t) : ""
+    if (d != "" && reason_count(t, d) < min_words && !(d ~ /^SuppressMessage/ && t ~ justification) &&
+        !commented(above))
+      printf "S\t%s\t%d\t%s\n", file, line, d
+    above = t; line++
+  }' 2>/dev/null <<<"$context_patch") || unavailable "cannot parse the diff"
+
+# Usage: lines_at <rev> <path>; prints the line count of <path> at <rev>, 0 where <rev> has no such file.
+lines_at() {
+  git -C "$repo" cat-file -e "$1:$2" 2>/dev/null || { echo 0; return; }
+  git -C "$repo" cat-file blob "$1:$2" 2>/dev/null | awk 'END { print NR }'
+}
+
+# One record per renamed file, "R old new", and per file over max_file_lines that grew, "F file base head".
+file_records=''
+while IFS=$'\t' read -r change path new_path; do
+  [ -n "$change" ] || continue
+  old=$path
+  case $change in
+    R*) file_records+="R"$'\t'"$path"$'\t'"$new_path"$'\n'; path=$new_path ;;
+    A) old='' ;;
+  esac
+  [ -n "$max_lines" ] || continue
+  head_lines=$(lines_at "$head" "$path") || unavailable "cannot read $path at $head"
+  base_lines=0
+  [ -z "$old" ] || base_lines=$(lines_at "$base" "$old") || unavailable "cannot read $old at $base"
+  if [ "$head_lines" -gt "$max_lines" ] && [ "$head_lines" -gt "$base_lines" ]; then
+    file_records+="F"$'\t'"$path"$'\t'"$base_lines"$'\t'"$head_lines"$'\n'
+  fi
+done <<<"$changes"
+
 # The changed files reach jq on stdin as "N file" records, since one argument is size-capped.
-{ printf 'N\t%s\n' "${name_list[@]}"; printf '%s\n' "$records"; } |
+{ printf 'N\t%s\n' "${name_list[@]}"; printf '%s\n' "$records" "$suppressions" "$file_records"; } |
 jq -n -R --arg table "$syntax_by_extension" --arg marker "$history_marker" \
   --arg history "$history_kind" --arg repeated "$literal_kind" --argjson min "$min_repeats" \
-  --arg ignored "$ignored_numbers" '
+  --arg ignored "$ignored_numbers" --arg suppression "$suppression_kind" --arg length "$length_kind" \
+  --arg rename "$rename_kind" --arg limit "$max_lines" '
   def rounded: . * 100 | round / 100;
   ($table | split(" ") | map(split(":")[0])) as $exts
   | ($ignored | split(" ") | map(tonumber)) as $ignored_values
@@ -132,6 +230,10 @@ jq -n -R --arg table "$syntax_by_extension" --arg marker "$history_marker" \
       + [$literals | group_by(.text)[] | select(length >= $min) | sort_by(.i)
         | {file: .[0].file, line: .[0].line, kind: $repeated,
            detail: "\(.[0].text) at \(map("\(.file):\(.line)") | join(", "))"}]
+      + [$records[] | select(.[0] == "S") | {file: .[1], line: (.[2] | tonumber), kind: $suppression, detail: .[3]}]
+      + [$records[] | select(.[0] == "F")
+        | {file: .[1], line: null, kind: $length, detail: "\(.[3]) lines at head, \(.[2]) at base, limit \($limit)"}]
+      + [$records[] | select(.[0] == "R") | {file: .[2], line: null, kind: $rename, detail: "\(.[1]) -> \(.[2])"}]
       | sort_by(.file, .line, .kind)),
      ratio: ([$lines | group_by(.file)[] | {file: .[0].file, comments: map(select(.comment_only)) | length,
           lines: map(select(.non_blank)) | length} | select(.lines > 0)] as $files

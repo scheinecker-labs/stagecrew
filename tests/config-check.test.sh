@@ -62,7 +62,7 @@ expect "this repository: stages" .stages \
   '{"validator":{"model":"sonnet","effort":"medium"},"implementer":{"model":"opus","effort":"high"},"tester":{"model":"sonnet","effort":"medium"},"critic":{"model":"opus","effort":"high"}}'
 expect "this repository: nothing missing" '[.missing, .invalid]' '[[],[]]'
 expect "this repository: declared test layers" .standards.test_layers \
-  '[{"name":"unit","command":"tests/run"},{"name":"integration","command":"bash tests/work-issue.test.sh"},{"name":"smoke","command":"scripts/config-check ."}]'
+  '[{"name":"unit","command":"tests/run --unit"},{"name":"integration","command":"bash tests/integration/work-issue.test.sh"},{"name":"smoke","command":"scripts/config-check ."}]'
 
 dir=$(fixture complete .)
 run "complete" 0 "$check_script" "$dir"
@@ -74,6 +74,18 @@ expect "complete: defaults" '.standards | [.linter, .docs_command, .hard_gates, 
   '["","",[],[],[],3,240]'
 
 expect "complete: implicit smoke layer" .standards.test_layers '[{"name":"smoke","command":"make test"}]'
+expect "complete: max_file_lines defaults to null" '.standards | [has("max_file_lines"), .max_file_lines]' '[true,null]'
+
+# AC: max_file_lines of 0, -1 and "600" is refused, 600 is accepted.
+for value in 0 -1 '"600"'; do
+  dir=$(fixture "refused-max-file-lines" ".max_file_lines = $value")
+  run "max_file_lines $value" 2 "$check_script" "$dir"
+  expect "max_file_lines $value: invalid" '[.invalid, .standards]' \
+    '[[{"field":"max_file_lines","problem":"expected a positive integer"}],null]'
+done
+dir=$(fixture accepted-max-file-lines '.max_file_lines = 600')
+run "max_file_lines 600" 0 "$check_script" "$dir"
+expect "max_file_lines 600: in the standards" .standards.max_file_lines 600
 
 dir=$(fixture empty-mandatory '.commit_format = ""')
 run "empty mandatory string" 0 "$check_script" "$dir"
@@ -102,6 +114,27 @@ expect "bad layers: one entry per violation" '.invalid | map(.field)' '["test_la
 dir=$(fixture no-layers '.test_layers = []')
 run "empty test_layers" 2 "$check_script" "$dir"
 expect "empty test_layers: invalid" '.invalid | map(.field)' '["test_layers"]'
+
+# AC: a rules list with both forms is read as declared and counts its unchecked entry.
+rules='[{"rule":"No secrets","check":"tests/gates/leak-scan"},{"rule":"Comments say why","check":"none","reason":"judged by the Critic"}]'
+dir=$(fixture rules ".rules = $rules")
+run "rules" 0 "$check_script" "$dir"
+expect "rules: as read, one unchecked" '.standards | [.rules, .rules_unchecked]' "[$rules,1]"
+run "rules default" 0 "$check_script" "$(fixture no-rules .)"
+expect "no rules: empty, none unchecked" '.standards | [.rules, .rules_unchecked]' '[[],0]'
+
+# AC: an entry without rule, one with check "none" and no reason, and one with an extra key are
+# each refused with its index.
+dir=$(fixture bad-rules '.rules = [{"rule": "Fine", "check": "make lint"}, {"check": "make lint"},
+  {"rule": "Judged", "check": "none"}, {"rule": "Extra", "check": "make lint", "owner": "ops"}]')
+run "bad rules" 2 "$check_script" "$dir"
+expect "bad rules: each refused with its index" .invalid '[{"field":"rules","problem":"entry 1: rule is not a non-empty text"},{"field":"rules","problem":"entry 2: check \"none\" needs a non-empty reason"},{"field":"rules","problem":"entry 3: unexpected key \"owner\""}]'
+dir=$(fixture rule-shapes '.rules = [{"rule": "Gate", "check": "make lint", "reason": "why"}, {"rule": "Gate", "check": ""}, "Gate"]')
+run "rule shapes" 2 "$check_script" "$dir"
+expect "rule shapes: each refused with its index" '.invalid | map(.problem)' \
+  '["entry 0: a reason goes only with check \"none\"","entry 1: check is not a non-empty command","entry 2: expected {rule, check} or {rule, check: \"none\", reason}"]'
+run "rules not a list" 2 "$check_script" "$(fixture rules-object '.rules = {"rule": "Gate", "check": "make lint"}')"
+expect "rules not a list: refused" '.invalid | map(.field)' '["rules"]'
 
 dir=$(fixture two-missing 'del(.pr_base, .models.tester)')
 run "two mandatory fields missing" 2 "$check_script" "$dir"

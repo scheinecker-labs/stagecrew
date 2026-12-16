@@ -54,7 +54,7 @@ base_repo() {
   local repo=$work/$1/repo
   mkdir -p "$repo"
   git -C "$repo" init --quiet -b "$base"
-  jq --arg linter "${3:-}" 'del(.test_layers) | .syntax_check = "./check" | .smoke_test = "./smoke" | .linter = $linter' \
+  jq --arg linter "${3:-}" 'del(.test_layers, .rules) | .syntax_check = "./check" | .smoke_test = "./smoke" | .linter = $linter' \
     "$root/stagecrew.json" >"$repo/stagecrew.json"
   write "$1" check '#!/usr/bin/env bash' 'exit 0'
   write "$1" smoke '#!/usr/bin/env bash' "$2"
@@ -106,10 +106,11 @@ classes=$(sed -n 's/^#   <class> from this list: //p' "$tester")
 seen_classes=()
 
 # Usage: recurrence <name>; every FAIL or ERROR line of the last comment is followed by a recurrence
-# line with a class from the header of scripts/tester, and a PASS comment carries none.
+# line with a class from the header of scripts/tester, and a PASS comment carries none. The comment
+# ends with the audit line of the fixture's round, with the class of the first recurrence line, if any.
 recurrence() {
   local -a lines
-  local i class found=0
+  local i class found=0 first=''
   mapfile -t lines < <(comment)
   for ((i = 0; i < ${#lines[@]}; i++)); do
     [[ ${lines[i]} =~ ^(FAIL|ERROR)\  ]] || continue
@@ -117,6 +118,7 @@ recurrence() {
     class=${lines[i + 1]#recurrence: tester/}
     if [[ ${lines[i + 1]} == "recurrence: tester/$class" && " $classes " == *" $class "* ]]; then
       seen_classes+=("$class")
+      first=${first:-$class}
     else
       fail "$1: no recurrence line from the header list after: ${lines[i]}"
     fi
@@ -126,6 +128,8 @@ recurrence() {
   else
     [ "$found" -gt 0 ] || fail "$1: no FAIL or ERROR line in the comment: $(comment)"
   fi
+  [ "${lines[-1]}" = "$audit $(jq -r .verdict <<<"$out"), round: 1${first:+, class: $first}" ] \
+    || fail "$1: the audit line lacks the round or the class of the first finding: ${lines[-1]}"
 }
 
 fixture broken "$passing" "$failing"
@@ -134,7 +138,8 @@ expect "broken: verdict, commands and layers" '[.verdict, [.commands[].name], [.
 expect "broken: smoke on base and branch" '.layers[0] | [.base_exit, .branch_exit != 0]' '[0,true]'
 expect "broken: seconds" '[.commands[].seconds, .layers[].seconds | type]' '["number","number"]'
 [ "$(comment | head -1)" = "## [stage:tester] FAIL" ] || fail "broken: header: $(comment | head -1)"
-[ "$(comment | tail -1)" = "$audit FAIL" ] || fail "broken: last line is not the audit line: $(comment | tail -1)"
+# AC: a FAIL comment ends with the round and the class of its first finding.
+[ "$(comment | tail -1)" = "$audit FAIL, round: 1, class: command-fails" ] || fail "broken: last line is not the audit line: $(comment | tail -1)"
 [ "$(git -C "$work/broken/repo" worktree list | wc -l)" -eq 1 ] || fail "broken: throwaway worktree left behind"
 recurrence broken
 expect "broken: finding" .findings '[{"verdict":"FAIL","class":"command-fails","command":"smoke"}]'
@@ -149,7 +154,8 @@ comment | grep -qx 'Already failing on base, not a FAIL: smoke.' || fail "alread
 fixture clean "$passing" "$passing" ./check
 tester_on clean 0
 expect "clean: verdict and commands" '[.verdict, [.commands[].name]]' '["PASS",["syntax_check","linter"]]'
-[ "$(comment | tail -1)" = "$audit PASS" ] || fail "clean: last line is not the audit line: $(comment | tail -1)"
+# AC: a PASS comment ends with the round and no class.
+[ "$(comment | tail -1)" = "$audit PASS, round: 1" ] || fail "clean: last line is not the audit line: $(comment | tail -1)"
 ! comment | grep -q 'Already failing' || fail "clean: records a base failure: $(comment)"
 recurrence clean
 expect "no test change: revert check skipped" '[.revert_check.test_files, .revert_check.reverted, .layers[0].revert]' \
@@ -165,7 +171,7 @@ tester_on missing 2
 expect "missing command: verdict" .verdict '"ERROR"'
 [ "$(smoke)" = "[127,127]" ] || fail "missing command: smoke exits are $(smoke), want [127,127]"
 [ "$(comment | head -1)" = "## [stage:tester] ERROR" ] || fail "missing command: header: $(comment | head -1)"
-[ "$(comment | tail -1)" = "$audit ERROR" ] || fail "missing command: last line is not the audit line: $(comment | tail -1)"
+[ "$(comment | tail -1)" = "$audit ERROR, round: 1, class: not-found" ] || fail "missing command: last line is not the audit line: $(comment | tail -1)"
 recurrence missing
 
 fixture missing-on-branch "$passing" no-such-command-anywhere
@@ -234,7 +240,7 @@ comment | grep -qF 'tests/copy:[removed: private-path]value.test.sh named by no 
 ! comment | grep -qF "$nested" || fail "private path: posted unredacted: $(comment)"
 [ "$(comment | tail -2 | head -1)" = "outbound-check: 1 passages removed (private-path)" ] \
   || fail "private path: the outbound-check line is not above the audit line: $(comment)"
-[ "$(comment | tail -1)" = "$audit FAIL" ] || fail "private path: last line is not the audit line: $(comment | tail -1)"
+[ "$(comment | tail -1)" = "$audit FAIL, round: 1, class: tests-pass-without-change" ] || fail "private path: last line is not the audit line: $(comment | tail -1)"
 
 base_repo test-only "$run_tests"
 on_branch test-only
@@ -426,6 +432,114 @@ jq -e '.layers[0].name == "smoke" and .layers[0].revert.ran' "$work/implicit/out
 cmp -s "$work/implicit/out.json" "$work/explicit/out.json" \
   || fail "implicit and declared smoke layer differ: $(cat "$work/implicit/out.json") vs $(cat "$work/explicit/out.json")"
 
+# Usage: rules_fixture <name> <rules-json>; base_repo passing on both refs whose stagecrew.json
+# carries <rules-json> as rules, left uncommitted on dev.
+rules_fixture() {
+  base_repo "$1" "$passing"
+  jq --argjson rules "$2" '.rules = $rules' "$work/$1/repo/stagecrew.json" >"$work/$1/rules.json"
+  mv -f "$work/$1/rules.json" "$work/$1/repo/stagecrew.json"
+}
+row() { jq -c --arg r "$1" ".rules[] | select(.rule == \$r) | $2" <<<"$out"; }
+
+# AC: a rule check passing on both refs, one failing on both (recorded, verdict PASS), two rules
+# sharing one check (run once per ref, both rows filled) and a check "none" entry (listed with its
+# reason, not run).
+rules_fixture rules '[{"rule": "Holds", "check": "./rules/hold"},
+  {"rule": "Already broken", "check": "./rules/broken"},
+  {"rule": "Shared one", "check": "./rules/shared"}, {"rule": "Shared two", "check": "./rules/shared"},
+  {"rule": "Judged", "check": "none", "reason": "no tool can tell"}]'
+write rules rules/hold '#!/usr/bin/env bash' 'exit 0'
+write rules rules/broken '#!/usr/bin/env bash' 'exit 1'
+write rules rules/shared '#!/usr/bin/env bash' "echo run >>'$work/rules/shared.runs'"
+on_branch rules
+finish rules
+tester_on rules 0
+expect "rules: verdict, findings and exits" '[.verdict, .findings, [.rules[] | [.rule, .base_exit, .branch_exit]]]' \
+  '["PASS",[],[["Holds",0,0],["Already broken",1,1],["Shared one",0,0],["Shared two",0,0]]]'
+expect "rules: seconds" '[.rules[].seconds | type] | unique' '["number"]'
+[ "$(wc -l <"$work/rules/shared.runs")" -eq 2 ] \
+  || fail "rules: the shared check ran $(wc -l <"$work/rules/shared.runs") times, want once per ref"
+[ "$(row 'Shared one' 'del(.rule)')" = "$(row 'Shared two' 'del(.rule)')" ] || fail "rules: shared rows differ: $out"
+for line in '| rule | base | branch | result |' '| Holds | pass | pass | held |' \
+  '| Already broken | exit 1 | exit 1 | already failing on base |' '| Shared one | pass | pass | held |' \
+  '| Shared two | pass | pass | held |' 'not checked by script: Judged (no tool can tell)'; do
+  comment | grep -qxF "$line" || fail "rules: comment lacks '$line': $(comment)"
+done
+[ "$(comment | grep -n -e '^| Shared two ' -e '^not checked by script: Judged' | cut -d: -f1 | sort -n | head -1)" \
+  = "$(comment | grep -n '^| Shared two ' | cut -d: -f1)" ] || fail "rules: the unchecked rule is not below the table: $(comment)"
+! comment | grep -q '^| Judged ' || fail "rules: the unchecked rule has a table row: $(comment)"
+recurrence rules
+
+# AC: a rule check failing only on the branch: FAIL with class rule-fails, its table row and a
+# recurrence line.
+rules_fixture rule-broken '[{"rule": "Gate | kept", "check": "./rules/gate"}]'
+write rule-broken rules/gate '#!/usr/bin/env bash' 'exit 0'
+on_branch rule-broken
+write rule-broken rules/gate '#!/usr/bin/env bash' 'exit 1'
+finish rule-broken
+tester_on rule-broken 1
+expect "rule fails on the branch: verdict and finding" '[.verdict, .findings]' \
+  '["FAIL",[{"verdict":"FAIL","class":"rule-fails","rule":"Gate | kept"}]]'
+comment | grep -qxF '| Gate \| kept | pass | exit 1 | FAIL |' || fail "rule fails on the branch: row: $(comment)"
+comment | grep -A1 -xF 'FAIL rule "Gate | kept": pass on base, exit 1 on the branch.' | tail -1 \
+  | grep -qxF 'recurrence: tester/rule-fails' || fail "rule fails on the branch: finding and recurrence lines: $(comment)"
+recurrence rule-broken
+
+# Usage: criteria_fixture <name> <author-role> <editor-role> <criterion>...; a fixture passing on base
+# and branch whose stub issue has the criteria from line 3 of its body, an author with <author-role>
+# and a last editor with <editor-role>, none when empty.
+criteria_fixture() {
+  local dir=$work/$1 author_role=$2 editor_role=$3 body
+  local permission=$work/$1/api/repos/{owner}/{repo}/collaborators
+  fixture "$1" "$passing" "$passing"
+  shift 3
+  body=$(printf '## Acceptance Criteria\n\n'; printf -- '- [ ] %s\n' "$@")
+  mkdir -p "$permission/author-login" "$permission/editor-login"
+  jq -n --arg body "$body" --arg editor "$editor_role" '{data: {repository: {issue: {body: $body,
+    author: {login: "author-login"}, editor: (if $editor == "" then null else {login: "editor-login"} end)}}}}' \
+    >"$dir/api/graphql.json"
+  jq -n --arg r "$author_role" '{role_name: $r}' >"$permission/author-login/permission.json"
+  [ -z "$editor_role" ] || jq -n --arg r "$editor_role" '{role_name: $r}' >"$permission/editor-login/permission.json"
+}
+
+# AC: a met and an unmet machine criterion.
+criteria_fixture criteria write admin 'machine: `echo 2` → prints `2`' 'machine: `echo 2` → exit 1' \
+  'machine: `echo a b c` → contains `b c`'
+tester_on criteria 1
+expect "machine criteria: verdict and criteria" '[.verdict, .criteria, .criteria_skipped]' \
+  '["FAIL",[{"line":3,"ok":true,"exit":0},{"line":4,"ok":false,"exit":0},{"line":5,"ok":true,"exit":0}],null]'
+expect "machine criteria: finding" .findings '[{"verdict":"FAIL","class":"criterion-fails","line":4}]'
+comment | grep -qxF '| 3 | `echo 2` | prints `2` | met |' || fail "machine criteria: met row: $(comment)"
+comment | grep -qxF '| 4 | `echo 2` | exit 1 | not met |' || fail "machine criteria: unmet row: $(comment)"
+comment | grep -A1 -xF 'FAIL machine criterion on line 4: `echo 2` → exit 1: not met, exit 0.' \
+  | tail -1 | grep -qxF 'recurrence: tester/criterion-fails' || fail "machine criteria: finding and recurrence lines: $(comment)"
+recurrence criteria
+
+criteria_fixture criteria-met maintain '' 'machine: `echo 2` → prints `2`'
+tester_on criteria-met 0
+expect "met machine criterion: verdict" '[.verdict, .criteria, .findings]' '["PASS",[{"line":3,"ok":true,"exit":0}],[]]'
+comment | grep -qxF '| 3 | `echo 2` | prints `2` | met |' || fail "met machine criterion: row: $(comment)"
+
+# A criterion command that cannot be invoked is an ERROR, which outranks the unmet criterion.
+criteria_fixture criteria-missing write write 'machine: `no-such-command-anywhere` → exit 0' 'machine: `true` → exit 1'
+tester_on criteria-missing 2
+expect "criterion not found: findings" .findings \
+  '[{"verdict":"ERROR","class":"not-found","line":3},{"verdict":"FAIL","class":"criterion-fails","line":4}]'
+recurrence criteria-missing
+
+# AC: the author, then the last editor, lacks write access: nothing runs and the verdict is unchanged.
+for who in author editor; do
+  if [ "$who" = author ]; then roles=(read write) reason='the author author-login has the role read'
+  else roles=(admin triage) reason='the last editor editor-login has the role triage'; fi
+  criteria_fixture "untrusted-$who" "${roles[@]}" 'machine: `touch ran; exit 0` → exit 1'
+  tester_on "untrusted-$who" 0
+  [ ! -e "$work/untrusted-$who/repo/ran" ] || fail "untrusted $who: a criterion ran"
+  expect "untrusted $who: verdict, criteria and reason" '[.verdict, .criteria, .findings, .criteria_skipped]' \
+    "[\"PASS\",[],[],\"$reason\"]"
+  comment | grep -qxF "machine criteria not run: issue text not from a collaborator: $reason." \
+    || fail "untrusted $who: skip not in the comment: $(comment)"
+done
+
 grep -qF '`tests-removed`' "$root/skills/work-issue/stages/tester.md" || fail "the fallback brief does not name tests-removed"
 
 for class in $classes; do
@@ -454,6 +568,10 @@ run "empty layer command" 3 "$tester" "$work/no-base/repo" --run "$work/no-base/
 jq 'del(.standards.test_layers)' "$work/no-base/config.json" >"$work/no-base/no-layers.json"
 run "no test_layers" 3 "$tester" "$work/no-base/repo" --run "$work/no-base/run.json" --config "$work/no-base/no-layers.json"
 [[ $err == *"no test_layers"* ]] || fail "no test_layers: stderr: $err"
+jq 'del(.round)' "$work/no-base/run.json" >"$work/no-base/no-round.json"
+run "no round" 3 "$tester" "$work/no-base/repo" --run "$work/no-base/no-round.json" --config "$work/no-base/config.json"
+[[ $err == *"no round in"* ]] || fail "no round: stderr: $err"
+[ "$(posts)" -eq 0 ] || fail "no round: posted"
 
 rm -f "$GH_STUB_DIR/issue.json"
 tester_on no-base 3

@@ -34,6 +34,10 @@ label=$(jq -r .labels.merge_approved "$root/skills/work-issue/config-fields.json
 "$root/scripts/config-check" "$root" >"$work/config.json"
 merge_call='^pr merge|^api .*/merge( |$)'
 merge_refusal='GraphQL: example refusal'
+admin_hint='Use --admin to merge anyway'
+hint_prefixed='hint: the base branch policy prohibits the merge'
+to_hint='To get past the policy, ask a maintainer'
+warning_hint='warning: an earlier line'
 max_doc_bytes=5120
 
 fail() { echo "not ok: $*"; failures=$((failures + 1)); }
@@ -59,13 +63,18 @@ called() { calls | grep -qE -- "$2" || fail "$1: no call matching '$2' in: $(cal
 not_called() { ! calls | grep -qE -- "$2" || fail "$1: a call matching '$2' in: $(calls)"; }
 comment() { jq -r '.comments | last | .body' "$GH_STUB_DIR/issue.json"; }
 
-# Usage: commented <name> <verdict>; the last issue comment is the closer's with that verdict.
+classes=$(sed -n 's/^#   <class> from this list: //p' "$root/scripts/closer")
+seen_classes=()
+
+# Usage: commented <name> <verdict> [<class>]; the last issue comment is the closer's with that
+# verdict, ending with the audit line of the fixture's round and, when given, the class.
 commented() {
   local body
   body=$(comment)
   [ "$(head -1 <<<"$body")" = "## [stage:closer] $2" ] || fail "$1: comment header: $(head -1 <<<"$body")"
-  [ "$(tail -1 <<<"$body")" = "model: script, effort: script, stage: closer, verdict: $2" ] \
+  [ "$(tail -1 <<<"$body")" = "model: script, effort: script, stage: closer, verdict: $2, round: $round${3:+, class: $3}" ] \
     || fail "$1: comment does not end with the audit line: $(tail -1 <<<"$body")"
+  [ -z "${3:-}" ] || seen_classes+=("$3")
 }
 
 # Usage: says <name> <text>; the cause in the last stdout contains <text>.
@@ -78,10 +87,11 @@ checks() {
   jq -n --argjson r "$1" '{total_count: ($r | length), check_runs: ($r | map({name: .[0], status: .[1], conclusion: .[2]}))}' >"$file"
 }
 
-# Usage: fresh <name> [<deferred-line>...]; stub fixtures for a mergeable PR with passing CI, and a
-# run in $tmp whose Critic recorded the deferred lines.
+# Usage: [revised=1] fresh <name> [<deferred-line>...]; stub fixtures for a mergeable PR with passing
+# CI, and a run in $tmp whose Critic recorded the deferred lines, one round later after a REVISE
+# when revised is set; $round is the run's round.
 fresh() {
-  local name=$1 api
+  local name=$1 api pairs="validator:GO implementer:PASS tester:PASS"
   shift
   export GH_STUB_DIR=$work/$name/gh
   tmp=$work/$name/tmp
@@ -103,10 +113,12 @@ fresh() {
     '{repo_path: $r, worktree_path: $p, branch: $b, created_branch: false}' >"$tmp/worktree.json"
   printf '%s\n' "$@" >"$tmp/deferred"
   STAGECREW_TMP_DIR=$tmp STAGECREW_NOW=1000 "$run_state" init "$issue" --config "$work/config.json" >/dev/null
-  for pair in validator:GO implementer:PASS tester:PASS; do
+  [ -z "${revised:-}" ] || pairs+=" critic:REVISE implementer:PASS tester:PASS"
+  for pair in $pairs; do
     STAGECREW_TMP_DIR=$tmp STAGECREW_NOW=1000 "$run_state" record "${pair%%:*}" "${pair#*:}" >/dev/null
   done
   STAGECREW_TMP_DIR=$tmp STAGECREW_NOW=1000 "$run_state" record critic APPROVE --deferred-file "$tmp/deferred" >/dev/null
+  round=$(jq .round "$tmp/run.json")
 }
 
 # Usage: close <name> <want-exit> [<config.json>]; runs the closer on the current fixtures.
@@ -127,7 +139,10 @@ called "merged: issue closed" "^issue close $issue --repo $repo\$"
 called "merged: remote branch deleted" "^api -X DELETE repos/$repo/git/refs/heads/$ref\$"
 expect "merged: branch note" '.notes | index("branch: deleted") != null' true
 grep -qF "## [claim:released] $agent" "$GH_STUB_DIR/issue.json" || fail "merged: the claim was not released"
-[ ! -e "$tmp/worktree.json" ] || fail "merged: worktree cleanup did not run"
+# AC: after merged the temporary directory is gone, removed after the claim release and the cleanup.
+[ ! -e "$tmp" ] || fail "merged: the temporary directory $tmp is still there"
+expect "merged: the last steps in order" '[.notes[] | select(endswith(": done") and (startswith("claim") or startswith("worktree") or startswith("temporary")))]' \
+  '["claim released: done","worktree cleanup: done","temporary directory removed: done"]'
 # AC: the cleanup after the merge names the head it merged.
 [ "$(cat "$GH_STUB_DIR/worktree-calls" 2>&1)" = "cleanup --merged $head" ] \
   || fail "merged: worktree call is not 'cleanup --merged $head': $(cat "$GH_STUB_DIR/worktree-calls" 2>&1)"
@@ -151,7 +166,9 @@ expect "pending" '[.verdict, .exit]' '["failed",2]'
 says "pending: names the check" "e2e (in_progress)"
 not_called "pending: no merge" "$merge_call"
 not_called "pending: no merge gate" "issues/$pr/timeline"
-commented pending failed
+commented pending failed ci-pending
+# AC: after failed the temporary directory still exists, its run state with it.
+[ -f "$tmp/run.json" ] || fail "pending: the temporary directory $tmp was removed"
 
 fresh no-run-yet
 checks '[]'
@@ -180,7 +197,7 @@ says "pr-body missing" "1 deferred criteria"
 grep -qF '"pr-body: Fixes the example": the PR body lacks that text' <<<"$(comment)" || fail "pr-body missing: line not named: $(comment)"
 not_called "pr-body missing: no merge" "$merge_call"
 not_called "pr-body missing: no merge gate" "issues/$pr/timeline"
-commented body-missing failed
+commented body-missing failed deferred-unmet
 
 # AC: the body-missing case again, the missing text a home-directory path: the comment arrives
 # redacted, and the exit stays the body-missing case's 5.
@@ -193,7 +210,7 @@ grep -qF '"pr-body: see [removed: private-path]notes": the PR body lacks that te
 ! grep -qF "$home_path" <<<"$(comment)" || fail "private path: posted unredacted: $(comment)"
 [ "$(comment | tail -2 | head -1)" = "outbound-check: 1 passages removed (private-path)" ] \
   || fail "private path: the outbound-check line is not above the audit line: $(comment)"
-commented private-path failed
+commented private-path failed deferred-unmet
 
 fresh check-missing "check: e2e"
 close check-missing 5
@@ -218,14 +235,16 @@ checks '[["external", "completed", "success"]]'
 close check-no-ci 0
 called "check without CI: check runs read for the criterion" "check-runs"
 
-fresh gate-refused
+# AC: a merge-gate refusal ends with the failed verdict, the run's round and its class.
+revised=1 fresh gate-refused
+[ "$round" = 2 ] || fail "gate refused: the fixture is in round $round, want 2"
 jq '.labels = []' "$GH_STUB_DIR/api/repos/$repo/pulls/$pr.json" >"$work/pr.json"
 mv -f "$work/pr.json" "$GH_STUB_DIR/api/repos/$repo/pulls/$pr.json"
 close gate-refused 4
 expect "gate refused" '[.verdict, .exit]' '["failed",4]'
 says "gate refused: reason" "label $label is missing"
 not_called "gate refused: no merge" "$merge_call"
-commented gate-refused failed
+commented gate-refused failed gate-refused
 
 fresh gate-unavailable
 jq -n '{}' >"$GH_STUB_DIR/api/repos/$repo/collaborators/owner/permission.json"
@@ -234,7 +253,7 @@ expect "gate unavailable" '[.verdict, .exit]' '["failed",3]'
 says "gate unavailable: cause" "merge gate: merge-gate: unavailable"
 called "gate unavailable: the gate ran" "issues/$pr/timeline"
 not_called "gate unavailable: no merge" "$merge_call"
-commented gate-unavailable failed
+commented gate-unavailable failed gate-unavailable
 
 fresh listing-error
 rm -f "$GH_STUB_DIR/api/repos/$repo/contents/.github/workflows.json"
@@ -243,6 +262,7 @@ close listing-error 3
 says "listing error" "cannot list .github/workflows on $head"
 not_called "listing error: no check runs read" "check-runs"
 not_called "listing error: no merge" "$merge_call"
+commented listing-error failed ci-unreadable
 
 for status in 404 422 500; do
   fresh "branch-$status"
@@ -269,18 +289,26 @@ fresh merge-fails
 close merge-fails 3
 says "merge fails" "squash-merge of PR $pr failed"
 not_called "merge fails: no issue close" "^issue close"
-commented merge-fails failed
+commented merge-fails failed merge-failed
 
-# AC: a refused merge exits 3 with a reason that ends with gh's last stderr line.
-for stderr in "$merge_refusal" "warning: an earlier line"$'\n'"$merge_refusal"; do
+# Usage: refused <name> <stderr> <want>; a merge whose gh fails with <stderr> exits 3 with a cause
+# that ends with the line <want>.
+refused() {
   fresh merge-refused
-  printf '%s\n' "$stderr" >"$GH_STUB_DIR/merge-fails"
-  close "merge refused" 3
-  [[ $(jq -r .cause <<<"$out" 2>/dev/null) == *"failed: $merge_refusal" ]] \
-    || fail "merge refused: cause does not end with the last stderr line: $out"
-  ! grep -qF "earlier line" <<<"$out" || fail "merge refused: cause holds more than the last line: $out"
+  printf '%s\n' "$2" >"$GH_STUB_DIR/merge-fails"
+  close "$1" 3
+  [[ $(jq -r .cause <<<"$out" 2>/dev/null) == *"failed: $3" ]] || fail "$1: cause does not end with '$3': $out"
   rm -rf "$work/merge-refused"
+}
+
+# AC: with a single stderr line, the reason ends with that line.
+refused "merge refused: single line" "$merge_refusal" "$merge_refusal"
+# AC: with a refusal line and then a hint line, the reason ends with the refusal line.
+for hint in "$admin_hint" "$hint_prefixed" "$to_hint" "$warning_hint"; do
+  refused "merge refused: then '$hint'" "$merge_refusal"$'\n'"$hint" "$merge_refusal"
 done
+refused "merge refused: after a hint" "$warning_hint"$'\n'"$merge_refusal" "$merge_refusal"
+refused "merge refused: only hints" "$warning_hint"$'\n'"$admin_hint" "$admin_hint"
 
 jq --arg f "$work/deployed" '.standards.deploy_command = "printf done >\"\($f)\""' "$work/config.json" >"$work/deploy.json"
 fresh deploy
@@ -292,14 +320,37 @@ close deploy-fails 3 "$work/deploy-fails.json"
 says "deploy fails" "merged, but failed after the merge: deploy_command"
 called "deploy fails: merged before" "$merge_call"
 grep -qF "## [claim:released] $agent" "$GH_STUB_DIR/issue.json" || fail "deploy fails: the claim was not released"
+# AC: a step after the merge failed, so the verdict is failed and the temporary directory stays.
+expect "deploy fails: verdict" .verdict '"failed"'
+[ -f "$tmp/run.json" ] || fail "deploy fails: the temporary directory $tmp was removed"
+commented deploy-fails failed after-merge
 
 fresh pr-closed
 jq '.state = "closed"' "$GH_STUB_DIR/api/repos/$repo/pulls/$pr.json" >"$work/pr.json"
 mv -f "$work/pr.json" "$GH_STUB_DIR/api/repos/$repo/pulls/$pr.json"
 close pr-closed 3
 says "pr closed" "PR $pr is not open"
-commented pr-closed failed
+commented pr-closed failed pr-not-open
 not_called "pr closed: no merge" "$merge_call"
+
+fresh pr-unreadable
+rm -f "$GH_STUB_DIR/api/repos/$repo/pulls/$pr.json"
+close pr-unreadable 3
+says "pr unreadable" "cannot read PR $pr"
+commented pr-unreadable failed pr-unreadable
+
+fresh no-round
+jq 'del(.round)' "$tmp/run.json" >"$work/run.json"
+mv -f "$work/run.json" "$tmp/run.json"
+close no-round 3
+[[ $err == *"no round in"* ]] || fail "no round: stderr: $err"
+[ -z "$(calls)" ] || fail "no round: gh was called: $(calls)"
+
+# AC: every class in the closer's header is named by the comment of at least one case.
+[ -n "$classes" ] || fail "no class list in the header of scripts/closer"
+for class in $classes; do
+  [[ " ${seen_classes[*]} " == *" $class "* ]] || fail "class $class not seen in any comment"
+done
 
 fresh usage
 run "usage" 3 "$closer" "$repo" "$issue" "$pr" --run "$tmp/run.json"

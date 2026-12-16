@@ -4,6 +4,9 @@
 #        scripts/claim resume-route <repo> <issue>
 # A claim is a "## [claim] <id>" comment, live until a later "## [claim:released] <id>"; of several
 # live claims the earliest holds the issue. Each subcommand prints one JSON object.
+# resume-route reads the latest "## [stage:critic]" comment for the one open PR that closes the issue:
+#   merge for APPROVE with a line "head-sha: <sha>" (the first counts) naming the PR head; critic for
+#   APPROVE without that line or naming another commit, and for REVISE; stop otherwise or for several PRs.
 # Exit: 0 done (acquired, released or nothing to release, a route printed); 2 refused, the reason
 #   in the JSON and on stderr; 3 unavailable (usage, gh or jq missing, a failed gh call), one line
 #   on stderr only.
@@ -14,6 +17,8 @@ claim_marker='## [claim]'
 released_marker='## [claim:released]'
 critic_marker='## [stage:critic]'
 approve_verdict=APPROVE
+revise_verdict=REVISE
+head_key=head-sha
 open_pr_limit=1000
 
 unavailable() { echo "claim: unavailable: $1" >&2; exit 3; }
@@ -116,9 +121,28 @@ fi
 
 read_prs
 [ "$prs" != '[]' ] || refused "$(jq -nc '{route: null, prs: [], pr: null, reason: "no open PR closes the issue"}')"
+# Usage: route <route> <reason>; prints the route for the open PRs and exits 0.
+route() {
+  jq -nc --arg r "$1" --argjson prs "$prs" --arg why "$2" \
+    '{route: $r, prs: $prs, pr: (if ($prs | length) == 1 then $prs[0] else null end), reason: $why}'
+  exit 0
+}
+[ "$(jq length <<<"$prs")" -eq 1 ] || route stop "several open PRs close the issue"
+pr=$(jq '.[0]' <<<"$prs")
 read_issue
-jq -c --argjson prs "$prs" --arg critic "$critic_marker " --arg approve "$approve_verdict" '
-  ([.comments[] | (.body // "") | split("\n")[0] | select(startswith($critic)) | ltrimstr($critic)] | last // "") as $verdict
-  | if ($prs | length) > 1 then {route: "stop", prs: $prs, pr: null, reason: "several open PRs close the issue"}
-    elif ($verdict | startswith($approve)) then {route: "merge", prs: $prs, pr: $prs[0], reason: "the latest Critic verdict is \($approve)"}
-    else {route: "stop", prs: $prs, pr: $prs[0], reason: "the latest Critic verdict is not \($approve)"} end' <<<"$issue_data"
+# The latest Critic comment: its verdict and the commit its first "head-sha: <sha>" line names.
+latest=$(jq -c --arg critic "$critic_marker " --arg k "$head_key" '
+  [.comments[] | (.body // "") | split("\n") | map(sub("\r$"; "")) | select(.[0] | startswith($critic))
+   | {verdict: (.[0] | ltrimstr($critic)), reviewed: ([.[] | capture("^\($k): (?<s>[0-9a-f]{40})$").s] | first // "")}]
+  | last // {verdict: "", reviewed: ""}' <<<"$issue_data")
+verdict=$(jq -r .verdict <<<"$latest") reviewed=$(jq -r .reviewed <<<"$latest")
+case $verdict in
+  "$revise_verdict"*) route critic "the latest Critic verdict is $revise_verdict" ;;
+  "$approve_verdict"*) ;;
+  *) route stop "the latest Critic verdict is neither $approve_verdict nor $revise_verdict" ;;
+esac
+[ -n "$reviewed" ] || route critic "the latest Critic $approve_verdict has no line \"$head_key: <sha>\""
+head=$(gh api "repos/$slug/pulls/$pr" 2>/dev/null | jq -er '.head.sha | strings' 2>/dev/null) \
+  || unavailable "cannot read the head of PR $pr"
+[ "$reviewed" = "$head" ] || route critic "the latest Critic $approve_verdict names $head_key $reviewed, not the PR head $head"
+route merge "the latest Critic verdict is $approve_verdict for the PR head $head"

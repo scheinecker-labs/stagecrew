@@ -13,6 +13,9 @@ export GIT_AUTHOR_NAME=Test GIT_COMMITTER_NAME=Test GIT_AUTHOR_EMAIL=1+test@user
 failures=0
 history='"history"'
 repeated='"repeated-literal"'
+suppression='"suppression"'
+length='"file-length"'
+rename='"rename"'
 unavailable_prefix='diff-smells: unavailable: '
 history_at="[.findings[] | select(.kind == $history) | \"\(.file):\(.line)\"]"
 
@@ -131,6 +134,105 @@ smells languages
 expect languages "$history_at" '["lang.go:2","lang.js:2","lang.py:2","lang.sh:2","lang.ts:2"]'
 expect languages '.ratio.files' '{"lang.go":0.5,"lang.js":0.33,"lang.py":0.33,"lang.sh":0.33,"lang.ts":0.33}'
 expect languages '.skipped' '[]'
+
+# AC: each suppression directive without a reason is reported, in a file outside syntax_by_extension.
+fixture suppressions
+put bare.txt '#pragma warning disable CS1591' 'code' \
+  '[SuppressMessage("Microsoft.Design", "CA1031:Do not catch general exception types")]' 'code' \
+  '// eslint-disable-next-line no-console' 'code' \
+  '// @ts-ignore' 'code' \
+  '// @ts-expect-error' 'code' \
+  'x = 1  # noqa: E501' 'code' \
+  'x = 1  # type: ignore[attr-defined]' 'code' \
+  '# pylint: disable=invalid-name' 'code' \
+  '# shellcheck disable=SC2086' 'code' \
+  '_ = f() //nolint:errcheck' 'code' \
+  '#[allow(dead_code)]' 'code' \
+  'x = 1  # noqa: E501 too long' 'code' \
+  '_ = f() //nolint:errcheck // fine here' 'code' \
+  '[SuppressMessage("Style", "IDE0060", Justification = "")]'
+smells suppressions
+expect suppressions "[.findings[] | select(.kind == $suppression) | [.line, .detail]]" \
+  '[[1,"#pragma warning disable"],[3,"SuppressMessage("],[5,"eslint-disable"],[7,"@ts-ignore"],[9,"@ts-expect-error"],[11,"# noqa"],[13,"# type: ignore"],[15,"pylint: disable"],[17,"shellcheck disable"],[19,"//nolint"],[21,"#[allow("],[23,"# noqa"],[25,"//nolint"],[27,"SuppressMessage("]]'
+expect suppressions '.skipped' '["bare.txt"]'
+
+# AC: a reason on the line, whatever separates it, in a comment line above, or in a Justification.
+fixture reasons
+put kept.txt 'code' '# kept for the plugin API' 'code'
+commit reasons
+put kept.txt 'code' '# kept for the plugin API' '#[allow(dead_code)]' 'code'
+put reasons.txt 'x = 1  # noqa: E501 long line from template' 'code' \
+  '// eslint-disable-next-line no-console -- logs are needed here' 'code' \
+  '#pragma warning disable CS1591, public API documented elsewhere' 'code' \
+  'x = 1  # type: ignore  # third-party stubs missing' 'code' \
+  '_ = f() //nolint:errcheck // close never fails here' 'code' \
+  '// @ts-expect-error: third-party typings lag' 'code' \
+  '# the generated parser is untyped' 'x = parse()  # type: ignore' 'code' \
+  '  // the handler signature is fixed' '  // eslint-disable-next-line no-unused-vars' 'code' \
+  '[SuppressMessage("Style", "IDE0060", Justification = "Interface contract needs it")]'
+smells reasons
+expect reasons '.findings' '[]'
+
+# AC: max_file_lines reports a file growing past the limit with both counts; a file added counts 0 at
+# the base, a renamed file is counted under its old path, a file over the limit that does not grow is
+# not reported.
+limit=3
+fixture limits
+jq --argjson limit "$limit" '.max_file_lines = $limit' "$root/stagecrew.json" >"$repo/stagecrew.json"
+put grow.txt 'a' 'b'
+put over.txt 'a' 'b' 'c' 'd' 'e'
+put old.txt 'a' 'b' 'c' 'd' 'e'
+commit limits
+put grow.txt 'a' 'b' 'c' 'd' 'e'
+put over.txt 'a' 'b' 'x' 'd' 'e'
+git -C "$repo" mv old.txt moved.txt
+put added.txt 'a' 'b' 'c' 'd'
+smells limits
+expect limits "[.findings[] | select(.kind == $length) | [.file, .line, .detail]]" \
+  "[[\"added.txt\",null,\"4 lines at head, 0 at base, limit $limit\"],[\"grow.txt\",null,\"5 lines at head, 2 at base, limit $limit\"]]"
+
+# AC: a file the diff adds counts 0 at the base, even where the base has added it too.
+fixture added-twice
+git -C "$repo" branch fork
+put twice.txt 'a' 'b' 'c' 'd' 'e'
+commit target
+target=$(git -C "$repo" rev-parse HEAD)
+git -C "$repo" checkout --quiet fork
+put twice.txt 'a' 'b' 'c' 'd' 'e'
+commit fork
+jq --argjson limit "$limit" '.max_file_lines = $limit' "$root/stagecrew.json" >"$repo/stagecrew.json"
+run added-twice 0 "$smells" "$repo" "$target" HEAD
+expect added-twice "[.findings[] | select(.kind == $length) | .detail]" "[\"5 lines at head, 0 at base, limit $limit\"]"
+
+# AC: without max_file_lines, no file-length finding.
+fixture no-limit
+cp "$root/stagecrew.json" "$repo/stagecrew.json"
+commit no-limit
+put grow.txt 'a' 'b' 'c' 'd' 'e'
+smells no-limit
+expect no-limit '.findings' '[]'
+
+# An invalid max_file_lines leaves the report unavailable.
+fixture bad-limit
+jq '.max_file_lines = 0' "$root/stagecrew.json" >"$repo/stagecrew.json"
+commit bad-limit
+run "invalid max_file_lines" 3 "$smells" "$repo" HEAD~ HEAD
+one_line "invalid max_file_lines"
+
+# AC: a renamed file is reported as rename with both paths.
+fixture rename
+put before.sh 'a=x' 'b=y' 'c=z'
+commit rename
+git -C "$repo" mv before.sh after.sh
+smells rename
+expect rename '.findings' "[{\"file\":\"after.sh\",\"line\":null,\"kind\":$rename,\"detail\":\"before.sh -> after.sh\"}]"
+
+# AC: a .cs file with one comment line and one code line has the ratio 0.5.
+fixture csharp
+put ratio.cs '// one comment' 'var x = 2;'
+smells csharp
+expect csharp '.ratio.files' '{"ratio.cs":0.5}'
+expect csharp '.skipped' '[]'
 
 fixture unavailable
 run "no arguments" 3 "$smells"

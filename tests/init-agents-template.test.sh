@@ -30,6 +30,8 @@ declare -A fixture=(
   [models.tester]=sonnet
   [models.critic]=opus
 )
+# The placeholders of the two rule forms the template shows.
+declare -A rule_fixture=([rule]='No secrets in the repository' [check]='make leak-scan' [reason]='judged in review')
 
 fail() { echo "not ok: $*"; failures=$((failures + 1)); }
 
@@ -57,10 +59,17 @@ for name in "${mandatory[@]}"; do
   [ -n "${fixture[$name]+set}" ] || { fail "fixture: no value for $name"; continue; }
   filled=${filled//"{{$name}}"/"${fixture[$name]}"}
 done
+for name in "${!rule_fixture[@]}"; do
+  [[ $template == *"{{$name}}"* ]] || fail "placeholder: {{$name}} missing from the rules of stagecrew.json.template"
+  filled=${filled//"{{$name}}"/"${rule_fixture[$name]}"}
+done
 [[ $filled != *'{{'* ]] || fail "fill: a placeholder is left: $filled"
 mkdir -p "$work/filled"
 printf '%s\n' "$filled" >"$work/filled/stagecrew.json"
 run filled 0 "$check" "$work/filled"
+# AC: the template shows both rule forms, a command and check "none" with its reason.
+jq -e '.standards | (.rules | map(keys)) == [["check", "rule"], ["check", "reason", "rule"]] and .rules_unchecked == 1' \
+  <<<"$out" >/dev/null || fail "filled: the rules do not show both forms: $out"
 for name in "${mandatory[@]}"; do
   mkdir -p "$work/without-$name"
   if ! jq --arg key "$name" 'delpaths([$key | split(".")])' "$work/filled/stagecrew.json" \
@@ -84,14 +93,18 @@ for phrase in "${lens_phrases[@]}"; do
   ! grep -qiF -- "$phrase" <<<"$review" || fail "Review rules repeats the Critic lens: $phrase"
 done
 
-# AC: the five fixed sentences of SKILL.md, line breaks folded to spaces.
+# AC: the fixed sentences of SKILL.md, line breaks folded to spaces; the last three ask for a
+# check per rule, for the reason when there is none, and propose the build of a compiled language.
 flat=$(tr '\n' ' ' <"$skill_dir/SKILL.md" | tr -s ' ')
 for sentence in \
   'Ask one question about the test layers.' \
   'Propose a concrete integration command for the detected stack, with a one-line reason.' \
   'The user may accept, edit or decline; a decline writes no integration layer.' \
   'Run `scripts/config-check <repo-path>`; on exit 2, list every missing and invalid field and do not finish.' \
-  'Without `.github/workflows/`, the Closer merges without CI evidence.'; do
+  'Without `.github/workflows/`, the Closer merges without CI evidence.' \
+  'For each rule the user names, ask for the command that checks it, and suggest one from what step 1 found: the linter, the analyzer settings, a test.' \
+  'Without one, record `"check": "none"` and ask for the reason no tool can check it' \
+  'For a compiled language, propose the build with its analyzers as its own test layer, or, in step 5, as the check behind the rules it enforces.'; do
   [[ $flat == *"$sentence"* ]] || fail "init-agents SKILL.md lacks: $sentence"
 done
 

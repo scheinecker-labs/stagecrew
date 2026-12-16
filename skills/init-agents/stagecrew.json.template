@@ -10,5 +10,9 @@
     "implementer": "{{models.implementer}}",
     "tester": "{{models.tester}}",
     "critic": "{{models.critic}}"
-  }
+  },
+  "rules": [
+    { "rule": "{{rule}}", "check": "{{check}}" },
+    { "rule": "{{rule}}", "check": "none", "reason": "{{reason}}" }
+  ]
 }

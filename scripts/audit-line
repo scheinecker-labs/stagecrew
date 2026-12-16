@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 # Usage: scripts/audit-line <stage> --model <model> --effort <effort> [--verdict <verdict>]
-# Prints the line every stage comment ends with: "model: <m>, effort: <e>, stage: <s>[, verdict: <v>]".
+#          [--round <n> [--class <class>]]
+# Prints the line every stage comment ends with:
+#   "model: <m>, effort: <e>, stage: <s>[, verdict: <v>][, round: <n>[, class: <c>]]".
 #   A dispatched stage names a model and an effort from the vocabularies of
 #   skills/work-issue/config-fields.json (or its unset effort); a scripted stage names script for both,
 #   and so may a dispatched stage whose own script (loop.brief.script) did the work.
+#   A round is a positive integer; a class is lowercase letters, digits and hyphens, and needs a round.
 # Exit: 0 printed; 3 unavailable (usage, jq missing, a stage, model, effort or verdict the schema does
-#   not allow), one line on stderr only.
+#   not allow, an invalid round or class), one line on stderr only.
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 fields=$here/../skills/work-issue/config-fields.json
-usage="usage: audit-line <stage> --model <model> --effort <effort> [--verdict <verdict>]"
+usage="usage: audit-line <stage> --model <model> --effort <effort> [--verdict <verdict>] [--round <n> [--class <class>]]"
+round_pattern='^[1-9][0-9]*$'
+class_pattern='^[a-z0-9-]+$'
 unavailable() { echo "audit-line: unavailable: $1" >&2; exit 3; }
 [ "$#" -ge 1 ] || unavailable "$usage"
-stage=$1 model='' effort='' verdict=''
+stage=$1 model='' effort='' verdict='' round='' class=''
 shift
 while [ "$#" -gt 0 ]; do
   [ "$#" -ge 2 ] || unavailable "$usage"
@@ -20,11 +25,14 @@ while [ "$#" -gt 0 ]; do
     --model) model=$2 ;;
     --effort) effort=$2 ;;
     --verdict) verdict=$2 ;;
+    --round) [[ $2 =~ $round_pattern ]] || unavailable "round is not a positive integer: '$2'"; round=$2 ;;
+    --class) [[ $2 =~ $class_pattern ]] || unavailable "class is not lowercase letters, digits and hyphens: '$2'"; class=$2 ;;
     *) unavailable "unknown argument: $1" ;;
   esac
   shift 2
 done
 [ -n "$model" ] && [ -n "$effort" ] || unavailable "$usage"
+[ -z "$class" ] || [ -n "$round" ] || unavailable "--class needs --round"
 command -v jq >/dev/null 2>&1 || unavailable "jq not found"
 own_script=$(jq -r --arg st "$stage" '.loop.brief.script // "" | gsub("<stage>"; $st)' "$fields" 2>/dev/null) \
   || unavailable "field schema unreadable: $fields"
@@ -42,4 +50,5 @@ problem=$(jq -r --arg st "$stage" --arg m "$model" --arg e "$effort" --arg v "$v
     elif ($voc.effort + [$l.unset_effort] | index($e)) == null then "effort not in the vocabulary: \($e)"
     else "" end' "$fields" 2>/dev/null) || unavailable "field schema unreadable: $fields"
 [ -z "$problem" ] || unavailable "$problem"
-printf 'model: %s, effort: %s, stage: %s%s\n' "$model" "$effort" "$stage" "${verdict:+, verdict: $verdict}"
+printf 'model: %s, effort: %s, stage: %s%s%s%s\n' "$model" "$effort" "$stage" "${verdict:+, verdict: $verdict}" \
+  "${round:+, round: $round}" "${class:+, class: $class}"

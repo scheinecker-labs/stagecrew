@@ -63,15 +63,20 @@ hook "attempt 3" "$post_file"
 $(<"$work/cwd/body.md")"
 [[ $(jq -r '.hookSpecificOutput.additionalContext' <<<"$out") == *"(private-path)"* ]] || fail "attempt 3: no note naming the class: $out"
 
-# AC: on attempt 3 a text ending with an audit line keeps it last, the outbound-check line above it.
-audit="model: opus, effort: high, stage: critic, verdict: APPROVE"
-body "$finding"$'\n\n'"$audit"
-for attempt in 1 2 3; do hook "audit line, attempt $attempt" "$post_file" audit; done
-[ "$(decision)" = allow ] || fail "audit line: decision is '$(decision)', want allow: $out"
-[ "$(<"$work/cwd/body.md")" = $'first line\nsee [removed: private-path]notes\n\noutbound-check: 1 passages removed (private-path)\n'"$audit" ] \
-  || fail "audit line: body file holds
+# AC: on attempt 3 a text ending with an audit line keeps it last, the outbound-check line above it,
+# an audit line with a round and a class as well.
+session=0
+for audit in "model: opus, effort: high, stage: critic, verdict: APPROVE" \
+  "model: script, effort: script, stage: closer, verdict: failed, round: 2, class: gate-refused"; do
+  session=$((session + 1))
+  body "$finding"$'\n\n'"$audit"
+  for attempt in 1 2 3; do hook "audit line $session, attempt $attempt" "$post_file" "audit-$session"; done
+  [ "$(decision)" = allow ] || fail "audit line $session: decision is '$(decision)', want allow: $out"
+  [ "$(<"$work/cwd/body.md")" = $'first line\nsee [removed: private-path]notes\n\noutbound-check: 1 passages removed (private-path)\n'"$audit" ] \
+    || fail "audit line $session: body file holds
 $(<"$work/cwd/body.md")"
-[[ $(jq -r '.hookSpecificOutput.additionalContext' <<<"$out") == *"(private-path)" ]] || fail "audit line: note: $out"
+  [[ $(jq -r '.hookSpecificOutput.additionalContext' <<<"$out") == *"(private-path)" ]] || fail "audit line $session: note: $out"
+done
 
 # AC: a clean text after a finding is allowed and resets the count.
 body "$finding"

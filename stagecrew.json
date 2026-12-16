@@ -22,22 +22,28 @@
   },
   "hard_gates": [
     "No direct commits to dev or main",
-    "No secrets in the repository",
     "no_unconfigured_coauthors",
     "English only in code, comments, docs, issues, PRs and commits",
-    "No reference to or dependency on another plugin or repository",
-    "Code comments state what and why; never history, review rounds, issue numbers or ADR pointers"
+    "No reference to or dependency on another plugin or repository"
+  ],
+  "rules": [
+    { "rule": "No secrets in the repository", "check": "tests/gates/leak-scan" },
+    {
+      "rule": "Code comments state what and why; never history, review rounds, issue numbers or ADR pointers",
+      "check": "none",
+      "reason": "diff-smells reports facts the Critic judges"
+    }
   ],
   "default_oos": [
     "Features outside init-agents, create-issue, work-issue and release notes"
   ],
   "ac_templates": [
-    "tests/lint and tests/run pass",
-    "Every new or changed script has tests under tests/"
+    "machine: `tests/lint && tests/run` → exit 0",
+    "judgment: Every new or changed script has tests under tests/"
   ],
   "test_layers": [
-    { "name": "unit", "command": "tests/run" },
-    { "name": "integration", "command": "bash tests/work-issue.test.sh" },
+    { "name": "unit", "command": "tests/run --unit" },
+    { "name": "integration", "command": "bash tests/integration/work-issue.test.sh" },
     { "name": "smoke", "command": "scripts/config-check ." }
   ]
 }

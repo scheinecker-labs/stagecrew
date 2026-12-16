@@ -12,7 +12,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failures=0
 issue=5
-max_brief_bytes=5120
+max_brief_bytes=5632
 sets=(--set slug=example/project --set branch=feature/parser-5 --set worktree=/tmp/example-worktree
   --set run_file=/tmp/example-run.json --set config_file=/tmp/example-config.json)
 
@@ -61,6 +61,11 @@ for stage in validator implementer tester critic; do
   ! grep -q 'placeholders:' "$rendered" || fail "$stage: the placeholder line is rendered"
   grep -q "issue #$issue in example/project" "$rendered" || fail "$stage: issue and slug not filled"
 done
+# AC: the rendered Validator, Implementer and Critic briefs pass the run's round to scripts/audit-line.
+for stage in validator implementer critic; do
+  grep -qE "scripts/audit-line $stage --model [^ ]+ --effort [^ ]+ --verdict <verdict> --round 1\`" \
+    "$work/out/$stage-round-1.md" || fail "$stage: the audit-line call lacks --round 1: $(grep -n audit-line "$work/out/$stage-round-1.md")"
+done
 grep -q 'A loop never amends its own spec' "$root/skills/work-issue/stages/validator.md" \
   || fail "validator: does not state that a loop never amends its own spec"
 impl=$work/out/implementer-round-1.md
@@ -101,8 +106,35 @@ says "validator: notes name no behaviour" "$work/out/validator-round-1.md" \
   'A note never says what to build, keep, add or handle: behaviour the spec leaves open and the implementation would have to decide is a gap under `### Gaps`, and the verdict is STOP.'
 says "critic: out-of-scope behaviour is removed" "$critic" \
   '6. nothing the criteria do not require. A defect in behaviour the diff adds and no criterion asks for is a REVISE item to remove that behaviour, never to fix or extend it; it may name a follow-up issue.'
+# AC: the rendered Critic brief carries the seventh lens item, after the sixth.
+says "critic: seventh lens item" "$critic" '6. nothing the criteria do not require.' \
+  '7. a suppression without a reason, and a rename of a file or of an existing public name that the spec does not ask for, are REVISE items;' \
+  'a `file-length` finding is judged: REVISE when the growth is not needed by the criteria.'
 says "implementer: notes are hints" "$impl" \
   "The Validator's notes are hints; the acceptance criteria alone decide what to build."
+# AC: the rendered Critic brief accepts a machine criterion on the Tester's evidence.
+says "critic: machine criteria on evidence" "$critic" \
+  "Except: a \`machine\` criterion the Tester's table records as met is \`verified\` by that row, without re-checking;" \
+  'judge the `test` and `judgment` criteria.' \
+  "A check that misses its criterion's wording is a note for the issue's author, not a REVISE item." \
+  'Machine criteria the Tester skipped you check yourself.'
+says "tester: machine criteria by hand" "$work/out/tester-round-1.md" \
+  'Only when each has `write`, `maintain` or `admin`, run once in `/tmp/example-worktree`' \
+  'a criterion run misses its expectation (`criterion-fails`)' \
+  '`machine criteria not run: issue text not from a collaborator`'
+# AC: the rendered Implementer brief lists the rules with their checks, and the rendered Critic
+# brief carries the three rules for them.
+grep -qF "$(jq -c .rules "$root/stagecrew.json")" "$impl" || fail "implementer: the rules are not listed: $(grep -n rule "$impl")"
+while IFS=$'\t' read -r rule check; do
+  grep -qF "{\"rule\":$(jq -n --arg r "$rule" '$r'),\"check\":$(jq -n --arg c "$check" '$c')" "$impl" \
+    || fail "implementer: rule without its check: $rule"
+done < <(jq -r '.rules[] | [.rule, .check] | @tsv' "$root/stagecrew.json")
+says "implementer: run the checks" "$impl" 'Keep every rule; each names the command that checks it' \
+  'Run each check in the worktree before you commit.'
+says "critic: rules" "$critic" "**Rules**: \`$(jq -c .rules "$root/stagecrew.json")\`." \
+  "A rule the Tester's table records as held on the branch is accepted without re-checking;" \
+  'a rule with `check: "none"` is judged like a hard gate;' \
+  'a rule the Tester records as already failing on base is not a REVISE item for this change.'
 says "critic: old names" "$critic" 'For a renamed or removed name, search for the old name outside the diff.'
 says "critic: concrete case" "$critic" 'Every finding names a concrete case as `file:line`'
 says "critic: built-in review" "$critic" \
@@ -163,6 +195,8 @@ printf -- '\n---\n\nRound two items.\n{{not_a_placeholder}}\n' | cmp -s - "$work
   || fail "appended file not verbatim after ---: $(cat "$work/tail")"
 grep -q '^# Implementer: issue #5 in example/project, round 2$' "$work/out/implementer-round-2.md" \
   || fail "round 2: round not filled"
+grep -qF -- '--verdict <verdict> --round 2`' "$work/out/implementer-round-2.md" \
+  || fail "round 2: the audit-line call lacks --round 2: $(grep -n audit-line "$work/out/implementer-round-2.md")"
 
 jq 'del(.efforts)' "$root/stagecrew.json" >"$work/no-efforts.json"
 new_run no-efforts "$work/no-efforts.json"
