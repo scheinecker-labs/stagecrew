@@ -54,7 +54,7 @@ base_repo() {
   local repo=$work/$1/repo
   mkdir -p "$repo"
   git -C "$repo" init --quiet -b "$base"
-  jq --arg linter "${3:-}" 'del(.test_layers) | .syntax_check = "./check" | .smoke_test = "./smoke" | .linter = $linter' \
+  jq --arg linter "${3:-}" 'del(.test_layers, .rules) | .syntax_check = "./check" | .smoke_test = "./smoke" | .linter = $linter' \
     "$root/stagecrew.json" >"$repo/stagecrew.json"
   write "$1" check '#!/usr/bin/env bash' 'exit 0'
   write "$1" smoke '#!/usr/bin/env bash' "$2"
@@ -425,6 +425,59 @@ jq -e '.layers[0].name == "smoke" and .layers[0].revert.ran' "$work/implicit/out
   || fail "implicit layer: not a ran smoke layer: $(cat "$work/implicit/out.json")"
 cmp -s "$work/implicit/out.json" "$work/explicit/out.json" \
   || fail "implicit and declared smoke layer differ: $(cat "$work/implicit/out.json") vs $(cat "$work/explicit/out.json")"
+
+# Usage: rules_fixture <name> <rules-json>; base_repo passing on both refs whose stagecrew.json
+# carries <rules-json> as rules, left uncommitted on dev.
+rules_fixture() {
+  base_repo "$1" "$passing"
+  jq --argjson rules "$2" '.rules = $rules' "$work/$1/repo/stagecrew.json" >"$work/$1/rules.json"
+  mv -f "$work/$1/rules.json" "$work/$1/repo/stagecrew.json"
+}
+row() { jq -c --arg r "$1" ".rules[] | select(.rule == \$r) | $2" <<<"$out"; }
+
+# AC: a rule check passing on both refs, one failing on both (recorded, verdict PASS), two rules
+# sharing one check (run once per ref, both rows filled) and a check "none" entry (listed with its
+# reason, not run).
+rules_fixture rules '[{"rule": "Holds", "check": "./rules/hold"},
+  {"rule": "Already broken", "check": "./rules/broken"},
+  {"rule": "Shared one", "check": "./rules/shared"}, {"rule": "Shared two", "check": "./rules/shared"},
+  {"rule": "Judged", "check": "none", "reason": "no tool can tell"}]'
+write rules rules/hold '#!/usr/bin/env bash' 'exit 0'
+write rules rules/broken '#!/usr/bin/env bash' 'exit 1'
+write rules rules/shared '#!/usr/bin/env bash' "echo run >>'$work/rules/shared.runs'"
+on_branch rules
+finish rules
+tester_on rules 0
+expect "rules: verdict, findings and exits" '[.verdict, .findings, [.rules[] | [.rule, .base_exit, .branch_exit]]]' \
+  '["PASS",[],[["Holds",0,0],["Already broken",1,1],["Shared one",0,0],["Shared two",0,0]]]'
+expect "rules: seconds" '[.rules[].seconds | type] | unique' '["number"]'
+[ "$(wc -l <"$work/rules/shared.runs")" -eq 2 ] \
+  || fail "rules: the shared check ran $(wc -l <"$work/rules/shared.runs") times, want once per ref"
+[ "$(row 'Shared one' 'del(.rule)')" = "$(row 'Shared two' 'del(.rule)')" ] || fail "rules: shared rows differ: $out"
+for line in '| rule | base | branch | result |' '| Holds | pass | pass | held |' \
+  '| Already broken | exit 1 | exit 1 | already failing on base |' '| Shared one | pass | pass | held |' \
+  '| Shared two | pass | pass | held |' 'not checked by script: Judged (no tool can tell)'; do
+  comment | grep -qxF "$line" || fail "rules: comment lacks '$line': $(comment)"
+done
+[ "$(comment | grep -n -e '^| Shared two ' -e '^not checked by script: Judged' | cut -d: -f1 | sort -n | head -1)" \
+  = "$(comment | grep -n '^| Shared two ' | cut -d: -f1)" ] || fail "rules: the unchecked rule is not below the table: $(comment)"
+! comment | grep -q '^| Judged ' || fail "rules: the unchecked rule has a table row: $(comment)"
+recurrence rules
+
+# AC: a rule check failing only on the branch: FAIL with class rule-fails, its table row and a
+# recurrence line.
+rules_fixture rule-broken '[{"rule": "Gate | kept", "check": "./rules/gate"}]'
+write rule-broken rules/gate '#!/usr/bin/env bash' 'exit 0'
+on_branch rule-broken
+write rule-broken rules/gate '#!/usr/bin/env bash' 'exit 1'
+finish rule-broken
+tester_on rule-broken 1
+expect "rule fails on the branch: verdict and finding" '[.verdict, .findings]' \
+  '["FAIL",[{"verdict":"FAIL","class":"rule-fails","rule":"Gate | kept"}]]'
+comment | grep -qxF '| Gate \| kept | pass | exit 1 | FAIL |' || fail "rule fails on the branch: row: $(comment)"
+comment | grep -A1 -xF 'FAIL rule "Gate | kept": pass on base, exit 1 on the branch.' | tail -1 \
+  | grep -qxF 'recurrence: tester/rule-fails' || fail "rule fails on the branch: finding and recurrence lines: $(comment)"
+recurrence rule-broken
 
 # Usage: criteria_fixture <name> <author-role> <editor-role> <criterion>...; a fixture passing on base
 # and branch whose stub issue has the criteria from line 3 of its body, an author with <author-role>

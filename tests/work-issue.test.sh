@@ -74,7 +74,7 @@ run() {
 git init --quiet --bare "$work/origin.git"
 git clone --quiet "$work/origin.git" "$work/seed" 2>/dev/null
 git -C "$work/seed" switch --quiet -c dev
-jq 'del(.test_layers) | .pr_base = "dev" | .syntax_check = "true" | .smoke_test = "true"' "$root/stagecrew.json" >"$work/seed/stagecrew.json"
+jq 'del(.test_layers, .rules) | .pr_base = "dev" | .syntax_check = "true" | .smoke_test = "true"' "$root/stagecrew.json" >"$work/seed/stagecrew.json"
 git -C "$work/seed" add stagecrew.json
 git -C "$work/seed" commit --quiet -m "initial"
 git -C "$work/seed" push --quiet origin dev

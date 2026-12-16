@@ -12,7 +12,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failures=0
 issue=5
-max_brief_bytes=5376
+max_brief_bytes=5632
 sets=(--set slug=example/project --set branch=feature/parser-5 --set worktree=/tmp/example-worktree
   --set run_file=/tmp/example-run.json --set config_file=/tmp/example-config.json)
 
@@ -117,6 +117,19 @@ says "tester: machine criteria by hand" "$work/out/tester-round-1.md" \
   'Only when each has `write`, `maintain` or `admin`, run once in `/tmp/example-worktree`' \
   'a criterion run misses its expectation (`criterion-fails`)' \
   '`machine criteria not run: issue text not from a collaborator`'
+# AC: the rendered Implementer brief lists the rules with their checks, and the rendered Critic
+# brief carries the three rules for them.
+grep -qF "$(jq -c .rules "$root/stagecrew.json")" "$impl" || fail "implementer: the rules are not listed: $(grep -n rule "$impl")"
+while IFS=$'\t' read -r rule check; do
+  grep -qF "{\"rule\":$(jq -n --arg r "$rule" '$r'),\"check\":$(jq -n --arg c "$check" '$c')" "$impl" \
+    || fail "implementer: rule without its check: $rule"
+done < <(jq -r '.rules[] | [.rule, .check] | @tsv' "$root/stagecrew.json")
+says "implementer: run the checks" "$impl" 'Keep every rule; each names the command that checks it' \
+  'Run each check in the worktree before you commit.'
+says "critic: rules" "$critic" "**Rules**: \`$(jq -c .rules "$root/stagecrew.json")\`." \
+  "A rule the Tester's table records as held on the branch is accepted without re-checking;" \
+  'a rule with `check: "none"` is judged like a hard gate;' \
+  'a rule the Tester records as already failing on base is not a REVISE item for this change.'
 says "critic: old names" "$critic" 'For a renamed or removed name, search for the old name outside the diff.'
 says "critic: concrete case" "$critic" 'Every finding names a concrete case as `file:line`'
 says "critic: built-in review" "$critic" \

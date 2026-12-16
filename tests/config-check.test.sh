@@ -115,6 +115,27 @@ dir=$(fixture no-layers '.test_layers = []')
 run "empty test_layers" 2 "$check_script" "$dir"
 expect "empty test_layers: invalid" '.invalid | map(.field)' '["test_layers"]'
 
+# AC: a rules list with both forms is read as declared and counts its unchecked entry.
+rules='[{"rule":"No secrets","check":"tests/gates/leak-scan"},{"rule":"Comments say why","check":"none","reason":"judged by the Critic"}]'
+dir=$(fixture rules ".rules = $rules")
+run "rules" 0 "$check_script" "$dir"
+expect "rules: as read, one unchecked" '.standards | [.rules, .rules_unchecked]' "[$rules,1]"
+run "rules default" 0 "$check_script" "$(fixture no-rules .)"
+expect "no rules: empty, none unchecked" '.standards | [.rules, .rules_unchecked]' '[[],0]'
+
+# AC: an entry without rule, one with check "none" and no reason, and one with an extra key are
+# each refused with its index.
+dir=$(fixture bad-rules '.rules = [{"rule": "Fine", "check": "make lint"}, {"check": "make lint"},
+  {"rule": "Judged", "check": "none"}, {"rule": "Extra", "check": "make lint", "owner": "ops"}]')
+run "bad rules" 2 "$check_script" "$dir"
+expect "bad rules: each refused with its index" .invalid '[{"field":"rules","problem":"entry 1: rule is not a non-empty text"},{"field":"rules","problem":"entry 2: check \"none\" needs a non-empty reason"},{"field":"rules","problem":"entry 3: unexpected key \"owner\""}]'
+dir=$(fixture rule-shapes '.rules = [{"rule": "Gate", "check": "make lint", "reason": "why"}, {"rule": "Gate", "check": ""}, "Gate"]')
+run "rule shapes" 2 "$check_script" "$dir"
+expect "rule shapes: each refused with its index" '.invalid | map(.problem)' \
+  '["entry 0: a reason goes only with check \"none\"","entry 1: check is not a non-empty command","entry 2: expected {rule, check} or {rule, check: \"none\", reason}"]'
+run "rules not a list" 2 "$check_script" "$(fixture rules-object '.rules = {"rule": "Gate", "check": "make lint"}')"
+expect "rules not a list: refused" '.invalid | map(.field)' '["rules"]'
+
 dir=$(fixture two-missing 'del(.pr_base, .models.tester)')
 run "two mandatory fields missing" 2 "$check_script" "$dir"
 expect "two missing: both named" .missing '["pr_base","models.tester"]'

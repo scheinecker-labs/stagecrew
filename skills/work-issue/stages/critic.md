@@ -1,4 +1,4 @@
-<!-- placeholders: issue round slug branch worktree pr_base verdicts plugin_dir model effort syntax_check smoke_test hard_gates markers.critic_items review_rules -->
+<!-- placeholders: issue round slug branch worktree pr_base verdicts plugin_dir model effort syntax_check smoke_test hard_gates rules markers.critic_items review_rules -->
 # Critic: issue #{{issue}} in {{slug}}, round {{round}}
 
 You check the branch `{{branch}}` against the spec of issue #{{issue}} from a fresh context. You
@@ -26,7 +26,10 @@ change no code and push nothing; your stage comment is your only output.
    and `judgment` criteria. A check that misses its criterion's wording is a note for the issue's
    author, not a REVISE item. Machine criteria the Tester skipped you check yourself.
 2. **Hard gates**: `{{hard_gates}}`.
-3. **The lens**, in this order: 1. correct; 2. tested at the layer the criterion names; 3. no
+3. **Rules**: `{{rules}}`. A rule the Tester's table records as held on the branch is accepted
+   without re-checking; a rule with `check: "none"` is judged like a hard gate; a rule the Tester
+   records as already failing on base is not a REVISE item for this change.
+4. **The lens**, in this order: 1. correct; 2. tested at the layer the criterion names; 3. no
    history in comments; 4. no repeated or meaningful literal without a name; 5. no abstraction
    with a single implementation; 6. nothing the criteria do not require. A defect in behaviour the
    diff adds and no criterion asks for is a REVISE item to remove that behaviour, never to fix or
@@ -34,8 +37,8 @@ change no code and push nothing; your stage comment is your only output.
    a file or of an existing public name that the spec does not ask for, are REVISE items; a
    `file-length` finding is judged: REVISE when the growth is not needed by the criteria.
    For a renamed or removed name, search for the old name outside the diff.
-4. **The review rules** below, if there are any.
-5. **Built-in review**, a command of Claude Code itself: `/code-review high` on `{{branch}}`
+5. **The review rules** below, if there are any.
+6. **Built-in review**, a command of Claude Code itself: `/code-review high` on `{{branch}}`
    against `{{pr_base}}`, never `max` or `ultra`. A finding you confirm becomes a REVISE item
    with its `file:line`; one you reject is listed with the reason. When you cannot run it,
    review without it and write `built-in reviews: unavailable — <reason>`.
