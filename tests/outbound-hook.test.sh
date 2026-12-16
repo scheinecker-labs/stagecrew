@@ -134,6 +134,25 @@ for i in "${!sources[@]}"; do
   denied "${sources[i]}" 1
 done
 
+# AC: the Closer's PR body calls, read from skills/work-issue/stages/closer.md with every placeholder
+# filled by a literal value, are denied on attempt 1 when the body file holds a finding.
+closer_brief=$root/skills/work-issue/stages/closer.md
+mkdir -p "$work/closer"
+printf '%s\n' "$finding" >"$work/closer/pr-body.md"
+for call in 'gh pr create' 'gh api -X PATCH'; do
+  line=$(grep -m1 -F "$call" "$closer_brief" | sed 's/^ *//') || true
+  [ -n "$line" ] || { fail "closer brief: no '$call' line"; continue; }
+  line=${line//<slug>/$repo}
+  line=${line//<pr_base>/dev}
+  line=${line//<branch>/feature/example-1}
+  line=${line//<title>/Example}
+  line=${line//<pr>/4}
+  line=${line//<tmp_dir>/$work/closer}
+  [[ $line != *'<'*'>'* ]] || fail "closer brief: '$call' keeps a placeholder: $line"
+  hook "closer brief: $call" "$line" "closer-${call// /-}"
+  denied "closer brief: $call" 1
+done
+
 # Only POST and PATCH on the four endpoints are checked; every other write path is passed over.
 others=("gh api -XGET repos/$repo/issues/5/comments -f 'body=$finding'"
   "gh api -X PUT repos/$repo/issues/5/comments -f 'body=$finding'"

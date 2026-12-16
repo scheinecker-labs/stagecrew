@@ -26,6 +26,11 @@ APPROVE; the parent runs it and records its verdict. No model is dispatched for 
    gh api -X PATCH repos/<slug>/pulls/<pr> -F body=@"<tmp_dir>/pr-body.md"
    ```
 
+   In both calls, write `<tmp_dir>` as its literal absolute path: no shell variable, no command
+   substitution, and each call run as a command of its own. `hooks/outbound-hook` reads the body
+   file at that path and checks it before it goes out; a path it cannot resolve lets the body
+   through unchecked.
+
 2. Run the closer with that PR's number:
 
    ```bash
