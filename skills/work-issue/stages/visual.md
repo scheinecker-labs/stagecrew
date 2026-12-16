@@ -15,8 +15,8 @@ You run on `{{model}}` at effort `{{effort}}`.
 
 1. If the Playwright MCP tools are not available in your session, the verdict is `UNAVAILABLE`:
    skip to Post and say so in the comment.
-2. In `{{worktree}}`, start `{{visual.start}}` in the background, its output to a log file.
-   Wait up to 60 seconds for `{{visual.url}}` to answer. If it does not, the verdict is `FAIL`
+2. In `{{worktree}}`, start `{{visual.start}}` in the background, its output to a log file
+   outside `{{worktree}}`, made with `mktemp`. Wait up to 60 seconds for `{{visual.url}}` to answer. If it does not, the verdict is `FAIL`
    with the last 20 lines of the log; stop the application and go to Post.
 3. For each path of `{{visual.pages}}`, with Playwright MCP: open `{{visual.url}}` followed by
    that path, take a screenshot and read the console.

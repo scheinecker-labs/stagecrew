@@ -182,6 +182,8 @@ says "visual: FAIL and UNAVAILABLE conditions" "$rendered" \
   '**FAIL**: the application does not answer within 60 seconds, a page does not load, a page logs a console error, or a visible criterion does not hold.' \
   '**UNAVAILABLE**: the Playwright MCP tools are not available in the session.'
 says "visual: the last 20 log lines" "$rendered" 'with the last 20 lines of the log'
+# Review item: the log file stays out of the worktree, so cleanup and later commits never see it.
+says "visual: the log outside the worktree" "$rendered" 'its output to a log file outside `/tmp/example-worktree`, made with `mktemp`.'
 run "visual: not rendered without the block" 3 "$render" --stage visual --run "$work/repo/run.json" \
   --config "$work/repo/config.json" --out "$work/out-visual" "${sets[@]}"
 # AC: the rendered Critic brief reads the visual comment as Spec 6 says.
