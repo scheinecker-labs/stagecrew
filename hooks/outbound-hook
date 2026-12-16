@@ -25,7 +25,7 @@ github_url='^https?://(www\.)?github\.com/([^/]+/[^/]+)/(issues|pull)/([0-9]+)'
 text_endpoint='^/?repos/([^/]+/[^/]+)/(issues/([0-9]+)(/comments)?|issues/comments/([0-9]+)|pulls/([0-9]+))/?$'
 write_methods=' POST PATCH '
 # The line scripts/audit-line prints, which ends every stage comment.
-audit_line='^model: [^,]+, effort: [^,]+, stage: [^,]+(, verdict: [^,]+)?$'
+audit_line='^model: [^,]+, effort: [^,]+, stage: [^,]+(, verdict: [^,]+)?(, round: [0-9]+(, class: [^,]+)?)?$'
 # A command whose first word is not gh is passed over before it is parsed.
 gh_first='^[[:space:]]*([^[:space:]]*/)?gh[[:space:]]'
 # The boolean flags of gh issue comment|create|edit, gh pr create|edit|comment and gh api.

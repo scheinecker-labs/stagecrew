@@ -1,4 +1,4 @@
-<!-- placeholders: issue slug worktree verdicts plugin_dir model effort hard_gates default_oos -->
+<!-- placeholders: issue round slug worktree verdicts plugin_dir model effort hard_gates default_oos -->
 # Validator: issue #{{issue}} in {{slug}}
 
 You judge whether the spec of issue #{{issue}} can be implemented as written. You write no code,
@@ -50,7 +50,7 @@ Write the comment to a file and post it with
 
 - First line: `## [stage:validator] <verdict>`.
 - Last line: the output of
-  `{{plugin_dir}}/scripts/audit-line validator --model {{model}} --effort {{effort}} --verdict <verdict>`.
+  `{{plugin_dir}}/scripts/audit-line validator --model {{model}} --effort {{effort}} --verdict <verdict> --round {{round}}`.
 - Name files by their path in the repository. No local path, machine, user or host name.
 
 Return the verdict and the comment text to the parent.

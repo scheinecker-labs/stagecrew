@@ -5,11 +5,14 @@
 #   claim, runs scripts/worktree cleanup --merged <head> and, when every step after the merge
 #   succeeded, removes the run's temporary directory, the directory of <run.json>; on every other
 #   end it stays. Posts "## [stage:closer] <verdict>", its text passed through scripts/outbound-check
-#   --redact, ending with the scripts/audit-line line, and prints {verdict, exit, cause, pr, head,
-#   notes, outbound_removed}.
+#   --redact, ending with the scripts/audit-line line with the run's round and, on failed, the class
+#   of its cause, and prints {verdict, exit, cause, pr, head, notes, outbound_removed}.
 #   STAGECREW_POLL_S sets the seconds between CI reads.
 # Exit: 0 merged; 2 CI pending at ci_poll_cap_min; 3 unavailable; 4 merge gate refused; 5 a deferred
 #   criterion does not hold; 6 CI failed.
+# Class of a failed cause, for exit 2, 5, 4, then exit 3: the PR or its head unreadable, the PR not
+#   open, the workflows or check runs unreadable, the gate unavailable, the merge or a later step failed.
+#   <class> from this list: ci-pending deferred-unmet gate-refused pr-unreadable pr-not-open ci-unreadable gate-unavailable merge-failed after-merge
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 . "$here/outbound-redact"
@@ -22,17 +25,27 @@ body_prefix='pr-body: '
 close_keyword=Closes
 # A gh stderr line that advises rather than refuses: it names --admin or starts with a hint prefix.
 hint_line='--admin|^(hint:|warning:|To )'
+pending_class=ci-pending
+deferred_class=deferred-unmet
+refused_class=gate-refused
+pr_unreadable_class=pr-unreadable
+pr_closed_class=pr-not-open
+ci_unreadable_class=ci-unreadable
+gate_unavailable_class=gate-unavailable
+merge_class=merge-failed
+after_merge_class=after-merge
 usage="usage: closer <repo> <issue> <pr> --run <run.json> --config <config.json>"
 posting=false head='' notes=()
 
 # Usage: verdict_of <exit>; prints the stage verdict for a closer exit code.
 verdict_of() { case $1 in 0) echo merged ;; 6) echo ci-failed ;; *) echo failed ;; esac; }
 
-# Usage: finish <exit> <cause>; posts the stage comment, prints the result and exits with <exit>.
+# Usage: finish <exit> <cause> [<class>]; posts the stage comment, prints the result and exits with <exit>.
 finish() {
-  local code=$1 cause=$2 verdict audit body
+  local code=$1 cause=$2 class=${3:-} verdict audit body
   verdict=$(verdict_of "$code")
-  audit=$("$here/audit-line" "$stage" --model script --effort script --verdict "$verdict" 2>&1) \
+  audit=$("$here/audit-line" "$stage" --model script --effort script --verdict "$verdict" --round "$round" \
+    ${class:+--class "$class"} 2>&1) \
     || { echo "closer: unavailable: $audit" >&2; exit 3; }
   body=$(jq -nr --arg h "## [stage:$stage] $verdict" --arg pr "$pr" --arg head "$head" --argjson code "$code" \
     --arg cause "$cause" '$ARGS.positional as $notes
@@ -60,7 +73,7 @@ refusal_line() {
 
 unavailable() {
   echo "closer: unavailable: $1" >&2
-  [ "$posting" = false ] || finish 3 "unavailable: $1"
+  [ "$posting" = false ] || finish 3 "unavailable: $1" "${2:-}"
   exit 3
 }
 
@@ -72,6 +85,7 @@ slug=$1 issue=$2 pr=$3 run=$5 config=$7
 [[ $poll_s =~ ^[1-9][0-9]*$ ]] || unavailable "STAGECREW_POLL_S is not a positive integer: '$poll_s'"
 for tool in gh jq; do command -v "$tool" >/dev/null 2>&1 || unavailable "$tool not found"; done
 [ "$(jq -r .issue "$run" 2>/dev/null)" = "$issue" ] || unavailable "$run is not the run of issue $issue"
+round=$(jq -er '.round | numbers' "$run" 2>/dev/null) || unavailable "no round in $run"
 deferred=$(jq -ce '.deferred | arrays' "$run" 2>/dev/null) || unavailable "no deferred list in $run"
 tmp_dir=$(cd "$(dirname "$run")" && pwd)
 cap_s=$(jq -er '.standards.ci_poll_cap_min | numbers | select(. > 0) | . * 60' "$config" 2>/dev/null) \
@@ -83,26 +97,26 @@ posting=true
 facts=$(gh api "repos/$slug/pulls/$pr" 2>/dev/null | jq -ce '
   select((.head.sha | type) == "string" and (.head.ref | type) == "string")
   | {state, head: .head.sha, ref: .head.ref, head_repo: (.head.repo.full_name // ""), title: (.title // ""), body: (.body // "")}' 2>/dev/null) \
-  || unavailable "cannot read PR $pr"
+  || unavailable "cannot read PR $pr" "$pr_unreadable_class"
 head=$(jq -r .head <<<"$facts")
-[[ $head =~ ^[0-9a-f]{40}$ ]] || unavailable "not a head SHA: '$head'"
-[ "$(jq -r .state <<<"$facts")" = open ] || unavailable "PR $pr is not open"
+[[ $head =~ ^[0-9a-f]{40}$ ]] || unavailable "not a head SHA: '$head'" "$pr_unreadable_class"
+[ "$(jq -r .state <<<"$facts")" = open ] || unavailable "PR $pr is not open" "$pr_closed_class"
 
 runs=''
 # Usage: read_runs; sets $runs to the [{name, status, conclusion}] of the check runs on the head.
 read_runs() {
   runs=$(gh api --paginate "repos/$slug/commits/$head/check-runs" </dev/null 2>/dev/null \
     | jq -cs '[.[].check_runs[] | {name, status, conclusion}]' 2>/dev/null) \
-    || unavailable "cannot read the check runs of $head"
+    || unavailable "cannot read the check runs of $head" "$ci_unreadable_class"
 }
 
 if listing=$(gh api "repos/$slug/contents/$workflows_dir?ref=$head" 2>&1); then
   has_ci=$(jq -r 'if type == "array" then any(.[]; .name | test("\\.ya?ml$")) else error end' <<<"$listing" 2>/dev/null) \
-    || unavailable "unreadable listing of $workflows_dir"
+    || unavailable "unreadable listing of $workflows_dir" "$ci_unreadable_class"
 elif [[ $listing == *"HTTP 404"* ]]; then
   has_ci=false
 else
-  unavailable "cannot list $workflows_dir on $head"
+  unavailable "cannot list $workflows_dir on $head" "$ci_unreadable_class"
 fi
 
 if [ "$has_ci" = true ]; then
@@ -115,7 +129,7 @@ if [ "$has_ci" = true ]; then
     pending=$(jq -r 'if length == 0 then "no check run yet"
       else [.[] | select(.status != "completed") | "\(.name) (\(.status))"] | join(", ") end' <<<"$runs")
     [ -n "$pending" ] || break
-    [ $((waited + poll_s)) -le "$cap_s" ] || finish 2 "CI pending at the cap of $((cap_s / 60)) min: $pending"
+    [ $((waited + poll_s)) -le "$cap_s" ] || finish 2 "CI pending at the cap of $((cap_s / 60)) min: $pending" "$pending_class"
     sleep "$poll_s"
     waited=$((waited + poll_s))
   done
@@ -139,7 +153,7 @@ while IFS= read -r line; do
 done < <(jq -r '.[]' <<<"$deferred")
 if [ "${#unmet[@]}" -gt 0 ]; then
   notes+=("${unmet[@]}")
-  finish 5 "${#unmet[@]} deferred criteria do not hold"
+  finish 5 "${#unmet[@]} deferred criteria do not hold" "$deferred_class"
 fi
 notes+=("deferred: $(jq length <<<"$deferred") criteria hold")
 
@@ -147,14 +161,14 @@ gate_rc=0
 gate=$("$here/merge-gate" "$slug" "$pr" 2>&1) || gate_rc=$?
 case $gate_rc in
   0) notes+=("merge gate: pass") ;;
-  2) finish 4 "merge gate refused: ${gate##*refused: }" ;;
-  *) unavailable "merge gate: ${gate##*$'\n'}" ;;
+  2) finish 4 "merge gate refused: ${gate##*refused: }" "$refused_class" ;;
+  *) unavailable "merge gate: ${gate##*$'\n'}" "$gate_unavailable_class" ;;
 esac
 
 # No author email: GitHub takes the merging account's own commit email. Only stderr is kept.
 merge_err=$(gh pr merge "$pr" --repo "$slug" --squash --match-head-commit "$head" \
   --subject "$(jq -r .title <<<"$facts") (#$pr)" --body "$close_keyword #$issue" 2>&1 >/dev/null) \
-  || unavailable "the squash-merge of PR $pr failed${merge_err:+: $(refusal_line "$merge_err")}"
+  || unavailable "the squash-merge of PR $pr failed${merge_err:+: $(refusal_line "$merge_err")}" "$merge_class"
 notes+=("squash-merged")
 
 broken=()
@@ -186,5 +200,5 @@ step "claim released" release_claim
 step "worktree cleanup" env STAGECREW_TMP_DIR="$tmp_dir" "$here/worktree" cleanup --merged "$head"
 # The worktree lies inside the temporary directory: a kept one must not go with it.
 [ "${#broken[@]}" -gt 0 ] || step "temporary directory removed" rm -rf -- "$tmp_dir"
-[ "${#broken[@]}" -eq 0 ] || finish 3 "merged, but failed after the merge: $(IFS=,; echo "${broken[*]}")"
+[ "${#broken[@]}" -eq 0 ] || finish 3 "merged, but failed after the merge: $(IFS=,; echo "${broken[*]}")" "$after_merge_class"
 finish 0 merged

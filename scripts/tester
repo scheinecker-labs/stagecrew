@@ -5,7 +5,8 @@
 #   on pr_base (origin/<pr_base>, else <pr_base>) in a throwaway worktree, then the revert check,
 #   then the machine criteria; posts one "## [stage:tester] <verdict>" on the run's issue, its text
 #   passed through scripts/outbound-check --redact (the target from gh repo view in <repo-path>;
-#   unknown when that fails), ending with the scripts/audit-line line with --verdict <verdict>, and
+#   unknown when that fails), ending with the scripts/audit-line line with --verdict <verdict>, --round
+#   <the run's round> and, on FAIL or ERROR, --class <the class of the first finding>, and
 #   prints {verdict, commands: [{name, base_exit, branch_exit, seconds}], rules: [{rule, base_exit,
 #   branch_exit, seconds}], layers: [{name, base_exit, branch_exit, base_count, branch_count,
 #   seconds, revert: {ran, reason, exit}}], revert_check: {test_files, reverted, assigned:
@@ -61,6 +62,7 @@ for tool in git jq gh timeout; do command -v "$tool" >/dev/null 2>&1 || unavaila
 git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1 || unavailable "not a git checkout: $repo"
 repo=$(git -C "$repo" rev-parse --show-toplevel)
 issue=$(jq -er '.issue | numbers' "$run" 2>/dev/null) || unavailable "no issue in $run"
+round=$(jq -er '.round | numbers' "$run" 2>/dev/null) || unavailable "no round in $run"
 commands=$(jq -ce '.standards | select(type == "object")
   | [{name: "syntax_check", cmd: .syntax_check}, {name: "linter", cmd: (.linter // "")}]
   | map(select(.name != "linter" or .cmd != ""))' "$config" 2>/dev/null) \
@@ -269,7 +271,9 @@ result=$(jq -nc --argjson commands "$results" --argjson rules "$rule_results" --
      commands: $commands, rules: $rules, layers: $layers, revert_check: $rc, criteria: $criteria,
      criteria_skipped: (if $skipped == "" then null else $skipped end), findings: $findings}')
 verdict=$(jq -r .verdict <<<"$result")
-audit=$("$here/audit-line" "$stage" --model script --effort script --verdict "$verdict" 2>&1) || unavailable "$audit"
+class=$(jq -r '.findings[0].class // empty' <<<"$result")
+audit=$("$here/audit-line" "$stage" --model script --effort script --verdict "$verdict" --round "$round" \
+  ${class:+--class "$class"} 2>&1) || unavailable "$audit"
 body=$(jq -r --arg header "## [stage:$stage] $verdict" --arg base "$base_name" --arg bsha "$base_sha" \
   --arg hsha "$branch_sha" --argjson timeout "$timeout_s" --arg vacuous "$vacuous_class" \
   --arg removed "$removed_class" --arg unassigned "$unassigned_name" --arg whole "$whole_reason" \

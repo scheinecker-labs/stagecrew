@@ -218,6 +218,19 @@ for verdict in PASS FAIL ERROR; do
   run "audit-line tester $verdict" 0 "$audit_line" tester --model script --effort script --verdict "$verdict"
   [ "$out" = "model: script, effort: script, stage: tester, verdict: $verdict" ] || fail "audit-line tester $verdict: $out"
 done
+# AC: --round appends the round, --class the class after it; an invalid round or class exits 3.
+run "audit-line with a round" 0 "$audit_line" critic --model opus --effort high --verdict REVISE --round 2
+[ "$out" = "model: opus, effort: high, stage: critic, verdict: REVISE, round: 2" ] || fail "audit-line with a round: $out"
+run "audit-line with a round and a class" 0 "$audit_line" tester --model script --effort script --verdict FAIL \
+  --round 1 --class tests-removed
+[[ $out == *", verdict: FAIL, round: 1, class: tests-removed" ]] || fail "audit-line with a round and a class: $out"
+run "audit-line round 0" 3 "$audit_line" tester --model script --effort script --verdict FAIL --round 0
+[ -z "$out" ] || fail "audit-line round 0: stdout: $out"
+run "audit-line class of two words" 3 "$audit_line" tester --model script --effort script --verdict FAIL \
+  --round 1 --class 'Two Words'
+[ -z "$out" ] || fail "audit-line class of two words: stdout: $out"
+run "audit-line class without a round" 3 "$audit_line" tester --model script --effort script --verdict FAIL \
+  --class tests-removed
 run "audit-line tester unknown verdict" 3 "$audit_line" tester --model script --effort script --verdict GO
 [[ $err == *"tester has no verdict GO"* ]] || fail "audit-line tester unknown verdict: stderr: $err"
 run "audit-line half script for a dispatched stage" 3 "$audit_line" tester --model script --effort medium
