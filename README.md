@@ -134,7 +134,7 @@ In Claude Code, add this repository as a marketplace (`.claude-plugin/marketplac
 install the plugin:
 
 ```
-/plugin marketplace add Domek-Labs/stagecrew
+/plugin marketplace add scheinecker-labs/stagecrew
 /plugin install stagecrew@stagecrew
 ```
 
