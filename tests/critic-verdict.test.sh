@@ -11,6 +11,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failures=0
 zero='{"blocker":0,"important":0,"nit":0,"unverified":0,"deferred":0}'
+reviewed=0123456789abcdef0123456789abcdef01234567
 
 fail() { echo "not ok: $*"; failures=$((failures + 1)); }
 
@@ -30,15 +31,17 @@ expect() {
   [ "$got" = "$3" ] || fail "$1: $2 is $got, want $3"
 }
 
-# Usage: comment <header-verdict> <severity-line> [<item-line>...]; writes $work/comment.md with the
-# criteria, the items section, a later section with list lines, the severity line and the audit line.
+# Usage: [head_line=<line>] comment <header-verdict> <severity-line> [<item-line>...]; writes
+# $work/comment.md with the criteria, the items section, a later section with list lines, the severity
+# line, the head line (by default "head-sha: $reviewed", none when empty) and the audit line.
 comment() {
-  local header=$1 severity=$2
+  local header=$1 severity=$2 head=${head_line-"head-sha: $reviewed"}
   shift 2
   {
     printf '## [stage:critic] %s\n\n### Acceptance criteria\n- AC 1: verified, tests/x.test.sh:10\n\n' "$header"
     printf '%s\n' "$items_heading" "$@"
     printf '\n### Notes\n- not an item\n\n%s\n' "$severity"
+    [ -z "$head" ] || printf '%s\n' "$head"
     "$root/scripts/audit-line" critic --model opus --effort high
   } >"$work/comment.md"
 }
@@ -73,13 +76,30 @@ expect "revise" '[.verdict, .items]' '["REVISE",["blocker: AC 2 fails, scripts/x
 comment ESCALATE "$(severity blocker=1)" '- blocker: the spec contradicts AGENTS.md.'
 run "escalate" 0 "$verdict" "$work/comment.md"
 expect "escalate" '[.verdict, (.items | length)]' '["ESCALATE",1]'
-comment 'REVISE two items to fix' "$(severity important=2)"
-run "header text after the verdict" 0 "$verdict" "$work/comment.md"
-expect "header text after the verdict" .verdict '"REVISE"'
 comment APPROVE "$(severity)"
 sed -i 's/$/\r/' "$work/comment.md"
 run "CRLF line ends" 0 "$verdict" "$work/comment.md"
 expect "CRLF line ends" .verdict '"APPROVE"'
+
+# AC 1: an APPROVE needs a line "head-sha: <40-hex sha>"; exit 4 wins over exit 5.
+head_line='' comment APPROVE "$(severity)"
+run "AC 1: approve without head-sha" 5 "$verdict" "$work/comment.md"
+expect "AC 1: approve without head-sha: printed" '[.verdict, .severity, .items]' "[\"APPROVE\",$zero,[]]"
+[[ $err == *'no head-sha: APPROVE has no line "head-sha: <40-hex sha>"'* ]] || fail "AC 1: approve without head-sha: stderr: $err"
+for line in "head-sha: ${reviewed:0:7}" "head-sha: $reviewed done" "Head-sha: $reviewed" " head-sha: $reviewed"; do
+  head_line=$line comment APPROVE "$(severity)"
+  run "AC 1: approve with '$line'" 5 "$verdict" "$work/comment.md"
+done
+head_line="head-sha: ${reviewed:0:7}"$'\n'"head-sha: $reviewed" comment APPROVE "$(severity)"
+run "AC 1: approve with a later valid head-sha line" 0 "$verdict" "$work/comment.md"
+head_line='' comment APPROVE "$(severity unverified=1)"
+run "AC 1: approve with unverified, without head-sha" 4 "$verdict" "$work/comment.md"
+expect "AC 1: approve with unverified, without head-sha: printed" .severity.unverified 1
+[[ $err == *"inconsistent: APPROVE with blocker 0, unverified 1"* && $err == *"no head-sha: "* ]] \
+  || fail "AC 1: approve with unverified, without head-sha: stderr lacks a reason: $err"
+head_line='' comment REVISE "$(severity important=1)" '- important: no test for exit 3.'
+run "AC 1: revise without head-sha" 0 "$verdict" "$work/comment.md"
+[ -z "$err" ] || fail "AC 1: revise without head-sha: stderr: $err"
 
 # Usage: malformed <name> <stderr-part>; $work/comment.md must be refused as malformed.
 malformed() {
@@ -94,6 +114,18 @@ comment GO "$(severity)"
 malformed "unknown verdict" 'verdict "GO"'
 comment '' "$(severity)"
 malformed "no verdict" 'verdict ""'
+# AC 2: the first line is exactly "## [stage:critic] <verdict>".
+comment 'APPROVE extra' "$(severity)"
+malformed "AC 2: text after the verdict" 'not exactly "## [stage:critic] <verdict>"'
+comment 'REVISE two items to fix' "$(severity important=2)"
+malformed "AC 2: text after a revise" "not exactly"
+comment ' APPROVE' "$(severity)"
+malformed "AC 2: two spaces before the verdict" "not exactly"
+comment 'APPROVE ' "$(severity)"
+malformed "AC 2: a space after the verdict" "not exactly"
+comment APPROVE "$(severity)"
+sed -i '1s/.*/## [stage:critic]APPROVE/' "$work/comment.md"
+malformed "AC 2: no space before the verdict" "first line"
 comment APPROVE 'no severity here'
 malformed "no severity line" 'found 0'
 comment APPROVE "$(severity)"$'\n'"$(severity)"

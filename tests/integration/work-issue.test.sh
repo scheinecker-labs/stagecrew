@@ -164,7 +164,7 @@ spec_check() {
 }
 
 # Usage: dispatch; renders the brief of the stage in $step, answers with the next stubbed verdict,
-# posts and records it.
+# posts and records it. A Critic's answer names the worktree's head as its head-sha.
 dispatch() {
   local stage model effort want next verdict comment
   stage=$(jq -r .stage <<<"$step") model=$(jq -r .model <<<"$step") effort=$(jq -r .effort <<<"$step")
@@ -188,7 +188,7 @@ dispatch() {
   queue=("${queue[@]:1}")
   [ "${next%%:*}" = "$stage" ] || { fail "$name: dispatched $stage, the next stubbed verdict is $next"; return 1; }
   verdict=${next#*:}
-  stage_comment "$stage" "$verdict" "$model" "$effort" >"$comment"
+  reviewed=$(git -C "$worktree" rev-parse HEAD) stage_comment "$stage" "$verdict" "$model" "$effort" >"$comment"
   gh issue comment "$issue" --repo "$repo" --body "$(<"$comment")"
   [ "$(tail -1 "$comment")" = "model: $model, effort: $effort, stage: $stage, verdict: $verdict" ] \
     || fail "$name: $stage comment ends with $(tail -1 "$comment")"

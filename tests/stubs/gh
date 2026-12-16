@@ -5,10 +5,11 @@
 # `issue edit --add-label` adds a label that <dir>/repo-labels.json (names) holds, or any label when
 # that file is absent; `label create` appends to repo-labels.json; `pr view` serves <dir>/pr-view.json;
 # `api [--paginate] <endpoint>` serves <dir>/api/<endpoint>.json, the query string dropped, then
-# replaces it with <endpoint>.next.json when that exists; `api` with any method fails as HTTP <code>
-# when <endpoint>.<code> exists (4xx, 5xx); `api -X <method>` other than GET, `pr merge` and
-# `issue close` otherwise only log, and `pr merge` fails when <dir>/merge-fails exists, with that
-# file's content on stderr, or a fixed line when it is empty.
+# replaces it with <endpoint>.next.json when that exists; with --paginate, <endpoint>.page-2.json
+# follows as the second page when that exists, concatenated as gh prints pages; `api` with any
+# method fails as HTTP <code> when <endpoint>.<code> exists (4xx, 5xx); `api -X <method>` other than
+# GET, `pr merge` and `issue close` otherwise only log, and `pr merge` fails when <dir>/merge-fails
+# exists, with that file's content on stderr, or a fixed line when it is empty.
 # Every call is logged as one line in <dir>/calls.
 # Exit: 0 served; 1 unsupported command or missing fixture, named on stderr.
 set -euo pipefail
@@ -74,10 +75,10 @@ case "${1:-} ${2:-}" in
   "issue close") ;;
   api\ *)
     shift
-    endpoint='' method=GET
+    endpoint='' method=GET paginate=0
     while [ "$#" -gt 0 ]; do
       case $1 in
-        --paginate) shift ;;
+        --paginate) paginate=1; shift ;;
         -X | --method) method=$2; shift 2 ;;
         *) endpoint=${1#/}; shift ;;
       esac
@@ -89,6 +90,7 @@ case "${1:-} ${2:-}" in
     [ "$method" = GET ] || exit 0
     [ -f "$fixture.json" ] || unsupported "api $endpoint (no fixture)"
     cat "$fixture.json"
+    if [ "$paginate" -eq 1 ] && [ -f "$fixture.page-2.json" ]; then cat "$fixture.page-2.json"; fi
     if [ -f "$fixture.next.json" ]; then mv -f "$fixture.next.json" "$fixture.json"; fi
     ;;
   *) unsupported "$*" ;;

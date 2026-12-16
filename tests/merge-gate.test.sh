@@ -90,12 +90,20 @@ body() {
   mv -f "$file.new" "$file"
 }
 
-# Usage: comments <issue> <comment-json>...; the issue's comments.
+# Usage: comments <issue> <comment-json>...; the issue's comments, on one page.
 comments() {
   local dir=$GH_STUB_DIR/api/repos/$repo/issues/$1
   shift
   mkdir -p "$dir"
+  rm -f "$dir/comments.page-2.json"
   jq -n '$ARGS.positional | map(fromjson)' --args "$@" >"$dir/comments.json"
+}
+
+# Usage: page_2 <issue> <comment-json>...; the issue's second page of comments.
+page_2() {
+  local dir=$GH_STUB_DIR/api/repos/$repo/issues/$1
+  shift
+  jq -n '$ARGS.positional | map(fromjson)' --args "$@" >"$dir/comments.page-2.json"
 }
 
 # Usage: comment <first-line> <login> <created-at> [<head-sha>]; one issue comment with a second line,
@@ -246,6 +254,10 @@ expect "loop: REVISE after an APPROVE" '[.pass, .reason, .loop_reason]' \
 comments 7 "$(comment "$approve with notes" owner-a "$after" "$head8")"
 run "loop: APPROVE with more text" 2 "$gate" "$repo" 8
 says "loop: APPROVE with more text" "loop: the latest critic comment on issue 7 ($after) is not APPROVE"
+# AC 2: a newer first line that only starts like a critic heading hides an older exact APPROVE.
+comments 7 "$(comment "$approve" owner-a "$after" "$head8")" "$(comment "$approve extra" owner-a "$later" "$head8")"
+run "AC 2: APPROVE extra after an APPROVE" 2 "$gate" "$repo" 8
+says "AC 2: APPROVE extra after an APPROVE" "loop: the latest critic comment on issue 7 ($later) is not APPROVE"
 
 fresh loop-head
 pr 8 '[]'
@@ -292,6 +304,20 @@ comments 7 "$(jq -nc --arg b "$approve"$'\r\nBody.\r\nhead-sha: '"$head8"$'\r\n'
 role owner-a admin
 run "loop: CRLF line ends" 0 "$gate" "$repo" 8
 expect "loop: CRLF line ends" '[.path, .issue]' '["loop",7]'
+
+# AC 3: one --paginate read serves two pages; the APPROVE is only on the second.
+fresh loop-paged
+pr 8 '[]'
+body 8 "$closes"
+role owner-a admin
+comments 7 "$(comment "$revise" owner-a "$before" "$head8")" "$(comment 'Looks good.' dev-b "$after")"
+page_2 7 "$(comment '## [stage:closer] failed' dev-b "$after")" \
+  "$(jq -nc --arg b "$approve"$'\n\nText before the line.\nhead-sha: '"$head8" --arg t "$later" \
+  '{body: $b, user: {login: "owner-a"}, created_at: $t}')"
+run "AC 3: APPROVE on the second page" 0 "$gate" "$repo" 8
+expect "AC 3: APPROVE on the second page" '[.path, .issue, .comment_at, .head]' "[\"loop\",7,\"$later\",\"$head8\"]"
+grep -qx "api --paginate repos/$repo/issues/7/comments" "$GH_STUB_DIR/calls" \
+  || fail "AC 3: APPROVE on the second page: the comments were not read with --paginate: $(<"$GH_STUB_DIR/calls")"
 
 fresh loop-reads
 pr 8 '[]'
