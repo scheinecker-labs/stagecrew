@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Usage: hooks/outbound-hook < <PreToolUse event JSON>
-# Checks the text of a Bash call that posts to GitHub with scripts/outbound-check: gh issue comment,
-#   gh issue create|edit, gh pr create|edit|comment, and gh api on an issue or PR comments endpoint.
-#   The text comes from --body, --body-file or -F body=@<file>, or -f body=. The target repository
-#   comes from --repo, a repos/<owner>/<repo>/ path or a github.com selector URL, else from gh repo
-#   view in the event's cwd, where the check also runs. Attempts with findings are counted per
-#   session, target and issue or PR (new-issue, new-pr for a create call) in a state file under the
-#   system temp directory; a clean text resets the count. Attempts 1 and 2 are denied, naming each
-#   line and class in a reason that starts "stagecrew outbound check"; attempt 3 is allowed with the
-#   text redacted in place: the body file rewritten, an inline body through the updated input. A
-#   text that ends with an audit line keeps it last, the outbound-check line directly above it.
+# Checks the text of a Bash call that posts to GitHub with scripts/outbound-check: gh issue|pr
+#   create|edit|comment, and gh api POST (its default) or PATCH on repos/<owner>/<repo>/issues/<n>,
+#   issues/<n>/comments, issues/comments/<id> or pulls/<n>; no other call. The text: --body,
+#   --body-file, -F body=@<file> or -f body=. The target: --repo, a repos/<owner>/<repo>/ path or a
+#   github.com selector URL, else gh repo view in the event's cwd, where the check also runs.
+#   Attempts with findings are counted per session, target and issue or PR (new-issue, new-pr for
+#   a create call) in a state file under the system temp directory; a clean text resets the count.
+#   Attempts 1 and 2 are denied, naming each line and class in a reason that starts with
+#   reason_prefix; attempt 3 is allowed with the text redacted in place (the body file, or an inline
+#   body through the updated input), an ending audit line kept last below the outbound-check line.
 # Only a single plain gh command is read: an operator, a redirection, a substitution, a variable, a
 #   glob or a body on stdin makes the call one it cannot parse, and it is let through unchanged, as
 #   it is when the check cannot run.
@@ -18,9 +18,12 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check=$here/../scripts/outbound-check
 redacted_attempt=3
+# The stage briefs tell the hook's deny from a refusal by this start of its reason.
+reason_prefix='stagecrew outbound check'
 state_dir=${TMPDIR:-/tmp}
 github_url='^https?://(www\.)?github\.com/([^/]+/[^/]+)/(issues|pull)/([0-9]+)'
-comments_endpoint='^/?repos/([^/]+/[^/]+)/(issues|pulls)/(([0-9]+)/comments|comments/([0-9]+))/?$'
+text_endpoint='^/?repos/([^/]+/[^/]+)/(issues/([0-9]+)(/comments)?|issues/comments/([0-9]+)|pulls/([0-9]+))/?$'
+write_methods=' POST PATCH '
 # The line scripts/audit-line prints, which ends every stage comment.
 audit_line='^model: [^,]+, effort: [^,]+, stage: [^,]+(, verdict: [^,]+)?$'
 # A command whose first word is not gh is passed over before it is parsed.
@@ -104,14 +107,16 @@ read_call() {
           -[fF]?*) flag=${w:0:2} field=${w:2} ;;
           --raw-field=* | --field=*) flag=${w%%=*} field=${w#*=} ;;
           -*) [[ $w == *=* || $flags_without_value == *" $w "* ]] || i=$((i + 1)) ;;
-          *) [[ $w =~ $comments_endpoint ]] && repo=${BASH_REMATCH[1]} key=${BASH_REMATCH[4]:-comment-${BASH_REMATCH[5]}} ;;
+          *) [[ $w =~ $text_endpoint ]] && repo=${BASH_REMATCH[1]} \
+            key=${BASH_REMATCH[3]:-${BASH_REMATCH[6]:-comment-${BASH_REMATCH[5]}}} ;;
         esac
         case $flag/$field in
           -F/body=@* | --field/body=@*) file=${field#body=@} at=-1 ;;
           -?*/body=*) file='' at=$i prefix=${words[i]%"$field"}body= ;;
         esac
       done
-      [ "$(tr '[:lower:]' '[:upper:]' <<<"$method")" != GET ] || return 1
+      method=$(tr '[:lower:]' '[:upper:]' <<<"${method:-POST}")
+      [[ $write_methods == *" $method "* ]] || return 1
       [ -n "$key" ] || return 1 ;;
     *) return 1 ;;
   esac
@@ -125,10 +130,10 @@ read_call() {
 
 # Usage: decide <decision> <reason> [<updated-command>]; prints the hook's decision.
 decide() {
-  jq -nc --arg d "$1" --arg r "$2" --arg c "${3:-}" --argjson input "$input" '{hookSpecificOutput:
+  jq -c --arg d "$1" --arg r "$2" --arg c "${3:-}" '{hookSpecificOutput:
     ({hookEventName: "PreToolUse", permissionDecision: $d, permissionDecisionReason: $r}
      + if $d == "allow" then {additionalContext: $r} else {} end
-     + if $c == "" then {} else {updatedInput: ($input.tool_input + {command: $c})} end)}'
+     + if $c == "" then {} else {updatedInput: (.tool_input + {command: $c})} end)}' <<<"$input"
 }
 
 [[ $cmd =~ $gh_first ]] || exit 0
@@ -167,8 +172,8 @@ attempt=$(($(jq --arg k "$counter" '.[$k] // 0' "$state") + 1))
 
 if [ "$attempt" -lt "$redacted_attempt" ]; then
   save "$attempt"
-  decide deny "$(jq -r --argjson n "$attempt" --argjson last "$((redacted_attempt - 1))" '
-    "stagecrew outbound check, attempt \($n) of \($last + 1): \([.findings[] | "line \(.line): \(.class)"] | join("; ")).
+  decide deny "$(jq -r --arg prefix "$reason_prefix" --argjson n "$attempt" --argjson last "$((redacted_attempt - 1))" '
+    "\($prefix), attempt \($n) of \($last + 1): \([.findings[] | "line \(.line): \(.class)"] | join("; ")).
 Rewrite only these lines of the text and keep the rest as it is, then post it again."
     + if $n == $last then " The next attempt with findings is redacted automatically: each flagged passage becomes [removed: <class>]." else "" end' \
     <<<"$findings")"
@@ -183,7 +188,7 @@ if [[ $text == *$'\n'* && ${text##*$'\n'} =~ $audit_line ]]; then
 fi
 redacted=$(run_check --redact)
 save 0
-note="stagecrew outbound check, attempt $attempt: the text was posted redacted. ${redacted##*$'\n'}"
+note="$reason_prefix, attempt $attempt: the text was posted redacted. ${redacted##*$'\n'}"
 redacted+=$audit
 if [ -n "$file" ]; then
   printf '%s\n' "$redacted" >"$file"

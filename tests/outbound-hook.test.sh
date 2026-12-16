@@ -125,13 +125,24 @@ sources=("gh api repos/$repo/issues/5/comments -f 'body=$finding'"
   "gh api repos/$repo/issues/5/comments --raw-field='body=$finding'"
   "gh api repos/$repo/issues/5/comments -Fbody=@body.md"
   "gh issue edit 3 -R $repo --remove-milestone --body '$finding'"
-  "gh pr edit 3 -R $repo --remove-milestone --body-file body.md")
+  "gh pr edit 3 -R $repo --remove-milestone --body-file body.md"
+  "gh api -X PATCH repos/$repo/pulls/4 -F body=@body.md"
+  "gh api --method PATCH repos/$repo/issues/4 -f 'body=$finding'"
+  "gh api -X patch repos/$repo/issues/comments/77 -F body=@body.md")
 for i in "${!sources[@]}"; do
   hook "${sources[i]}" "${sources[i]}" "source-$i"
   denied "${sources[i]}" 1
 done
-hook "gh api -XGET" "gh api -XGET repos/$repo/issues/5/comments -f 'body=$finding'"
-undecided "gh api -XGET"
+
+# Only POST and PATCH on the four endpoints are checked; every other write path is passed over.
+others=("gh api -XGET repos/$repo/issues/5/comments -f 'body=$finding'"
+  "gh api -X PUT repos/$repo/issues/5/comments -f 'body=$finding'"
+  "gh api repos/$repo/pulls/4/comments -f 'body=$finding'"
+  "gh api repos/$repo/pulls/4/reviews -f 'body=$finding'")
+for command in "${others[@]}"; do
+  hook "$command" "$command" other
+  undecided "$command"
+done
 
 # A --repo of the form HOST/OWNER/REPO names the same target as OWNER/REPO: a private repository
 # mentioned for a public target is found under both.

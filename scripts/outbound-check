@@ -39,9 +39,9 @@ private_ipv4="(^|[^0-9.])(10\.$octet|172\.(1[6-9]|2[0-9]|3[01])|192\.168|100\.(6
 # The suffix must end the name: settings.local.json and self.local_cache are not host names.
 host_end='([^A-Za-z0-9._-]|\.([^A-Za-z0-9]|$)|$)'
 private_host="$private_ipv4|[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.(ts\.net|internal|local|lan)$host_end"
-# An absolute path only: a relative path with a home segment, such as pages/home/hero/, is no home
-# directory.
-private_path='(^|[^A-Za-z0-9._~-])(/[h]ome/[A-Za-z0-9._-]+/|/[U]sers/[A-Za-z0-9._-]+/|/[r]oot/)'
+# An absolute path only, the home directory at its start or nested in it (/var/home/<name>/); a
+# relative path with a home segment, such as pages/home/hero/, is no home directory.
+private_path='(^|[^A-Za-z0-9._~-])(/[A-Za-z0-9._~-]+)*(/[h]ome/[A-Za-z0-9._-]+/|/[U]sers/[A-Za-z0-9._-]+/|/[r]oot/)'
 email='[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
 noreply_email='(@users\.noreply\.github\.com$|^noreply@)'
 slug='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
@@ -100,8 +100,9 @@ json_list() { jq -nc '$ARGS.positional' --args "$@"; }
 
 # One line per mention: "full <owner/repo>" for a URL or a reference, "bare <as written>" otherwise.
 # A key's body holds no mention: its slashes would spend lookups and send key material to GitHub.
-listed=$(jq -nr --arg t "$text" --arg url "$url_mention" --arg ref "$reference_mention" --arg bare "$bare_mention" \
-  --arg key "$key_block" "$mention"' ($t | gsub($key; "")) as $t
+# The text reaches jq on stdin: an argument over 128 KiB is refused by the kernel.
+listed=$(printf '%s' "$text" | jq -Rsr --arg url "$url_mention" --arg ref "$reference_mention" --arg bare "$bare_mention" \
+  --arg key "$key_block" "$mention"' (gsub($key; "")) as $t
   | ([$t | match($url, $ref; "g") | mention] | unique | .[] | "full \(.)"),
     ([$t | match($bare; "g") | .string] | unique | .[] | "bare \(.)")')
 full=() bare=()
@@ -143,7 +144,7 @@ if [ "${#full[@]}" -gt 0 ] || [ "${#bare[@]}" -gt 0 ]; then
   fi
 fi
 
-result=$(jq -nc --arg t "$text" --argjson p "$patterns" --arg noreply "$noreply_email" --arg url "$url_mention" \
+result=$(printf '%s' "$text" | jq -Rsc --argjson p "$patterns" --arg noreply "$noreply_email" --arg url "$url_mention" \
   --arg ref "$reference_mention" --arg bare "$bare_mention" --arg repo_class "$repo_class" \
   --arg credential "$credential_passage" --arg key_begin "$key_begin" --arg key_end "$key_end" \
   --argjson flagged "$(json_list "${flagged[@]+"${flagged[@]}"}")" \
@@ -180,7 +181,7 @@ result=$(jq -nc --arg t "$text" --argjson p "$patterns" --arg noreply "$noreply_
     {class: $repo_class, re: $url, flags: "", keep: "public"},
     {class: $repo_class, re: $ref, flags: "", keep: "public"},
     {class: $repo_class, re: $bare, flags: "", keep: "not-private"}];
-  [$t | logical_lines | .line as $n
+  [logical_lines | .line as $n
     | reduce checks[] as $c ({text, hits: []};
         (.text | scrub($c.class; $c.re; $c.flags;
           if $c.keep == "noreply" then .string | test($noreply; "i")

@@ -208,6 +208,26 @@ run "no repository named" 0 "$no_repository"$'\n'"see frontend/src/pages/home/he
 expect "no repository named" . '{"findings":[],"unchecked":[]}'
 grep -qE '^api repos/(alice|repos)/' "$GH_STUB_DIR/calls" && fail "no repository named: a host below github.com looked up"
 
+# A home directory nested in an absolute path is a private path; the passage runs from the path's
+# first slash.
+nested=$(printf '%s\n' "and $(printf '/var/%s/alice/notes' home)" "see $(printf '/mnt/c/%s/alice/x' Users)")
+run "nested home directory" 1 "$nested" "$target"
+expect "nested home directory" .findings '[{"line":1,"class":"private-path"},{"line":2,"class":"private-path"}]'
+run "nested home directory redacted" 0 "$nested" "$target" --redact
+[ "$(head -2 <<<"$out")" = $'and [removed: private-path]notes\nsee [removed: private-path]x' ] \
+  || fail "nested home directory redacted: output is
+$out"
+
+# A text over 128 KiB, more than the kernel takes as one argument, is checked as any other.
+min_bytes=131073
+large="$(repeat 'one line of filler text to make the comment long' 3000 | fold -w 70)"$'\n'"see $(printf '/%s/notes' root)"
+[ "${#large}" -ge "$min_bytes" ] || fail "large text: only ${#large} bytes"
+run "large text" 1 "$large" "$target"
+expect "large text" '.findings | map(.class)' '["private-path"]'
+run "large text redacted" 0 "$large" "$target" --redact
+[ "$(tail -2 <<<"$out")" = $'see [removed: private-path]notes\noutbound-check: 1 passages removed (private-path)' ] \
+  || fail "large text redacted: ends with $(tail -2 <<<"$out")"
+
 # AC: --patterns prints the four shared classes as JSON.
 out=$("$check" --patterns </dev/null)
 expect "patterns" 'keys_unsorted' '["credential","private-host","private-path","email"]'
