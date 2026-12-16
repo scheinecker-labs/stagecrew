@@ -74,6 +74,18 @@ expect "complete: defaults" '.standards | [.linter, .docs_command, .hard_gates, 
   '["","",[],[],[],3,240]'
 
 expect "complete: implicit smoke layer" .standards.test_layers '[{"name":"smoke","command":"make test"}]'
+expect "complete: max_file_lines defaults to null" '.standards | [has("max_file_lines"), .max_file_lines]' '[true,null]'
+
+# AC: max_file_lines of 0, -1 and "600" is refused, 600 is accepted.
+for value in 0 -1 '"600"'; do
+  dir=$(fixture "refused-max-file-lines" ".max_file_lines = $value")
+  run "max_file_lines $value" 2 "$check_script" "$dir"
+  expect "max_file_lines $value: invalid" '[.invalid, .standards]' \
+    '[[{"field":"max_file_lines","problem":"expected a positive integer"}],null]'
+done
+dir=$(fixture accepted-max-file-lines '.max_file_lines = 600')
+run "max_file_lines 600" 0 "$check_script" "$dir"
+expect "max_file_lines 600: in the standards" .standards.max_file_lines 600
 
 dir=$(fixture empty-mandatory '.commit_format = ""')
 run "empty mandatory string" 0 "$check_script" "$dir"
