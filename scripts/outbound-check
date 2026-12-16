@@ -98,18 +98,18 @@ look() {
 }
 json_list() { jq -nc '$ARGS.positional' --args "$@"; }
 
-# One line per mention: "full <owner/repo>" for a URL or a reference, "bare <as written>" otherwise.
+# One line per mention: "full <owner/repo>" for a URL or a reference, "bare <as written> <owner/repo>" otherwise.
 # A key's body holds no mention: its slashes would spend lookups and send key material to GitHub.
 # The text reaches jq on stdin: an argument over 128 KiB is refused by the kernel.
 listed=$(printf '%s' "$text" | jq -Rsr --arg url "$url_mention" --arg ref "$reference_mention" --arg bare "$bare_mention" \
   --arg key "$key_block" "$mention"' (gsub($key; "")) as $t
   | ([$t | match($url, $ref; "g") | mention] | unique | .[] | "full \(.)"),
-    ([$t | match($bare; "g") | .string] | unique | .[] | "bare \(.)")')
+    ([$t | match($bare; "g") | "\(.string) \(mention)"] | unique | .[] | "bare \(.)")')
 full=() bare=()
-while read -r form name; do
+while read -r form name looked; do
   case $form in
     full) full+=("$name") ;;
-    bare) [ -e "$checkout/$name" ] || bare+=("${name,,}") ;;
+    bare) [ -e "$checkout/$name" ] || bare+=("$looked") ;;
   esac
 done <<<"$listed"
 # A full mention is flagged when reported private, or when it answers 404 under an owner that

@@ -41,9 +41,9 @@ session=$(jq -r '.session_id // "unknown"' <<<"$input")
 dir=${dir:-$PWD}
 
 # Usage: split <command>; sets words to the words of a single plain command, quotes removed, or
-# returns 1 when it is not one.
+# returns 1 when it is not one. Indexed by byte: under UTF-8 each ${s:i:1} counts from the start.
 split() {
-  local s=$1 i c q='' cur='' have=0
+  local LC_ALL=C s=$1 i c q='' cur='' have=0
   words=()
   for ((i = 0; i < ${#s}; i++)); do
     c=${s:i:1}

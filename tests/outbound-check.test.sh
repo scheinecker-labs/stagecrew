@@ -168,6 +168,13 @@ run "bare private" 1 $'first line\nsee example/secret' "$target"
 expect "bare private" . '{"findings":[{"line":2,"class":"private-repo"}],"unchecked":[]}'
 run "bare private redacted" 0 "see example/secret." "$target" --redact
 [ "$(head -1 <<<"$out")" = "see [removed: private-repo]." ] || fail "bare private redacted: $out"
+# A bare name as in an SSH clone address, with .git and in any case, is looked up as the repository.
+rm -f "$GH_STUB_DIR/calls"
+run "bare private .git" 1 "clone Example/Secret.git" "$target"
+expect "bare private .git" . '{"findings":[{"line":1,"class":"private-repo"}],"unchecked":[]}'
+grep -qx 'api repos/example/secret' "$GH_STUB_DIR/calls" || fail "bare private .git: calls $(<"$GH_STUB_DIR/calls")"
+run "bare private .git redacted" 0 "clone Example/Secret.git" "$target" --redact
+[ "$(head -1 <<<"$out")" = "clone [removed: private-repo]" ] || fail "bare private .git redacted: $out"
 run "bare 404" 0 "see example/gone" "$target"
 expect "bare 404" . '{"findings":[],"unchecked":[]}'
 run "bare other failure" 0 "see example/flaky" "$target"
