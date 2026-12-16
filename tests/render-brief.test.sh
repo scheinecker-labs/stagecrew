@@ -101,6 +101,10 @@ says "validator: notes name no behaviour" "$work/out/validator-round-1.md" \
   'A note never says what to build, keep, add or handle: behaviour the spec leaves open and the implementation would have to decide is a gap under `### Gaps`, and the verdict is STOP.'
 says "critic: out-of-scope behaviour is removed" "$critic" \
   '6. nothing the criteria do not require. A defect in behaviour the diff adds and no criterion asks for is a REVISE item to remove that behaviour, never to fix or extend it; it may name a follow-up issue.'
+# AC: the rendered Critic brief carries the seventh lens item, after the sixth.
+says "critic: seventh lens item" "$critic" '6. nothing the criteria do not require.' \
+  '7. a suppression without a reason, and a rename of a file or of an existing public name that the spec does not ask for, are REVISE items;' \
+  'a `file-length` finding is judged: REVISE when the growth is not needed by the criteria.'
 says "implementer: notes are hints" "$impl" \
   "The Validator's notes are hints; the acceptance criteria alone decide what to build."
 says "critic: old names" "$critic" 'For a renamed or removed name, search for the old name outside the diff.'

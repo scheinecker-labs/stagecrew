@@ -27,7 +27,9 @@ change no code and push nothing; your stage comment is your only output.
    history in comments; 4. no repeated or meaningful literal without a name; 5. no abstraction
    with a single implementation; 6. nothing the criteria do not require. A defect in behaviour the
    diff adds and no criterion asks for is a REVISE item to remove that behaviour, never to fix or
-   extend it; it may name a follow-up issue.
+   extend it; it may name a follow-up issue. 7. a suppression without a reason, and a rename of
+   a file or of an existing public name that the spec does not ask for, are REVISE items; a
+   `file-length` finding is judged: REVISE when the growth is not needed by the criteria.
    For a renamed or removed name, search for the old name outside the diff.
 4. **The review rules** below, if there are any.
 5. **Built-in review**, a command of Claude Code itself: `/code-review high` on `{{branch}}`
