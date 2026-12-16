@@ -203,6 +203,12 @@ run "audit-line unknown model" 3 "$audit_line" critic --model gpt --effort high
 run "audit-line script for a dispatched stage" 3 "$audit_line" critic --model script --effort script
 run "audit-line script for a dispatched stage with its own script" 0 "$audit_line" tester --model script --effort script
 [ "$out" = "model: script, effort: script, stage: tester" ] || fail "audit-line own script: $out"
+for verdict in PASS FAIL ERROR; do
+  run "audit-line tester $verdict" 0 "$audit_line" tester --model script --effort script --verdict "$verdict"
+  [ "$out" = "model: script, effort: script, stage: tester, verdict: $verdict" ] || fail "audit-line tester $verdict: $out"
+done
+run "audit-line tester unknown verdict" 3 "$audit_line" tester --model script --effort script --verdict GO
+[[ $err == *"tester has no verdict GO"* ]] || fail "audit-line tester unknown verdict: stderr: $err"
 run "audit-line half script for a dispatched stage" 3 "$audit_line" tester --model script --effort medium
 run "audit-line model for the scripted stage" 3 "$audit_line" closer --model opus --effort high
 run "audit-line unknown verdict" 3 "$audit_line" critic --model opus --effort high --verdict GO

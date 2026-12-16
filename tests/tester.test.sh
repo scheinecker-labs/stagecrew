@@ -15,7 +15,9 @@ base=dev
 passing='exit 0'
 failing='exit 1'
 run_tests='shopt -s nullglob; for t in tests/*.test.sh; do bash "$t" || exit 1; done'
-audit=$("$root/scripts/audit-line" tester --model script --effort script)
+# The comment's last line, less the verdict: written out here rather than taken from
+# scripts/audit-line, so a change to that script cannot move the expectation with it.
+audit='model: script, effort: script, stage: tester, verdict:'
 
 fail() { echo "not ok: $*"; failures=$((failures + 1)); }
 
@@ -132,8 +134,7 @@ expect "broken: verdict, commands and layers" '[.verdict, [.commands[].name], [.
 expect "broken: smoke on base and branch" '.layers[0] | [.base_exit, .branch_exit != 0]' '[0,true]'
 expect "broken: seconds" '[.commands[].seconds, .layers[].seconds | type]' '["number","number"]'
 [ "$(comment | head -1)" = "## [stage:tester] FAIL" ] || fail "broken: header: $(comment | head -1)"
-[ "$(comment | tail -1)" = "$audit" ] || fail "broken: last line is not the audit line: $(comment | tail -1)"
-[[ $audit == "model: script, effort: script, stage: tester" ]] || fail "audit line does not name script: $audit"
+[ "$(comment | tail -1)" = "$audit FAIL" ] || fail "broken: last line is not the audit line: $(comment | tail -1)"
 [ "$(git -C "$work/broken/repo" worktree list | wc -l)" -eq 1 ] || fail "broken: throwaway worktree left behind"
 recurrence broken
 expect "broken: finding" .findings '[{"verdict":"FAIL","class":"command-fails","command":"smoke"}]'
@@ -148,6 +149,7 @@ comment | grep -qx 'Already failing on base, not a FAIL: smoke.' || fail "alread
 fixture clean "$passing" "$passing" ./check
 tester_on clean 0
 expect "clean: verdict and commands" '[.verdict, [.commands[].name]]' '["PASS",["syntax_check","linter"]]'
+[ "$(comment | tail -1)" = "$audit PASS" ] || fail "clean: last line is not the audit line: $(comment | tail -1)"
 ! comment | grep -q 'Already failing' || fail "clean: records a base failure: $(comment)"
 recurrence clean
 expect "no test change: revert check skipped" '[.revert_check.test_files, .revert_check.reverted, .layers[0].revert]' \
@@ -163,7 +165,7 @@ tester_on missing 2
 expect "missing command: verdict" .verdict '"ERROR"'
 [ "$(smoke)" = "[127,127]" ] || fail "missing command: smoke exits are $(smoke), want [127,127]"
 [ "$(comment | head -1)" = "## [stage:tester] ERROR" ] || fail "missing command: header: $(comment | head -1)"
-[ "$(comment | tail -1)" = "$audit" ] || fail "missing command: last line is not the audit line"
+[ "$(comment | tail -1)" = "$audit ERROR" ] || fail "missing command: last line is not the audit line: $(comment | tail -1)"
 recurrence missing
 
 fixture missing-on-branch "$passing" no-such-command-anywhere
