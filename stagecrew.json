@@ -32,8 +32,8 @@
     "Features outside init-agents, create-issue, work-issue and release notes"
   ],
   "ac_templates": [
-    "tests/lint and tests/run pass",
-    "Every new or changed script has tests under tests/"
+    "machine: `tests/lint && tests/run` → exit 0",
+    "judgment: Every new or changed script has tests under tests/"
   ],
   "test_layers": [
     { "name": "unit", "command": "tests/run" },

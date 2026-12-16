@@ -9,8 +9,11 @@
 #   least), ties in path order; a Test Plan list line whose first backticked token is a test file
 #   (scripts/test-file-rule) names a backticked layer name or command of standards.test_layers
 #   (scripts/config-check), or "CI job" and a backticked job of a .github/workflows/*.yml, unless
-#   it contains "manual verification" in any case. Lines inside a code fence are never headings
-#   or list lines. Prints {gaps: [{section, line, problem, proposals}]}, line null for a missing
+#   it contains "manual verification" in any case. A checkbox line's kind is its leading machine:,
+#   test: or judgment:, else judgment; machine: is one backticked command, → and exit <n>, prints
+#   `<text>` or contains `<text>`; test: is a test file first and a backticked layer name of
+#   test_layers. Lines inside a code fence are never headings, list lines or criteria. Prints
+#   {gaps: [{section, line, problem, proposals}], criteria: [{line, kind}]}, line null for a missing
 #   section.
 # Exit: 0 no gap; 2 gaps listed; 3 unavailable (usage, git, gh or jq missing, not a git checkout,
 #   an unreadable body, scripts/config-check failing), one line on stderr only.
@@ -31,6 +34,11 @@ fence='^[[:space:]]*(```|~~~)'
 backticked='`[^`]+`'
 ci_job='CI job `[^`]+`'
 exempt='manual verification'
+kind_prefix='^(machine|test|judgment):'
+default_kind=judgment
+arrow='→'
+machine_form="^[[:space:]]*\`[^\`]+\`[[:space:]]*$arrow(.*)\$"
+expectation='^[[:space:]]*(exit [0-9]+|(prints|contains) `[^`]+`)[[:space:]]*$'
 
 unavailable() { echo "spec-check: unavailable: $1" >&2; exit 3; }
 repo=${1:-}
@@ -47,7 +55,7 @@ esac
 git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1 || unavailable "not a git checkout: $repo"
 config=$("$here/config-check" "$repo" 2>/dev/null) || unavailable "scripts/config-check $repo failed"
 
-declare -A tracked=() execution_paths=() jobs=()
+declare -A tracked=() execution_paths=() layers=() jobs=()
 mapfile -d '' -t files < <(git -C "$repo" ls-files -z)
 for f in "${files[@]}"; do
   tracked[$f]=1
@@ -55,6 +63,7 @@ for f in "${files[@]}"; do
 done
 # An empty key is a bash error, and no backticked token is empty, so empty values are skipped.
 while IFS= read -r p; do [ -z "$p" ] || execution_paths[$p]=1; done < <(jq -r '.standards.test_layers[] | .name, .command' <<<"$config")
+while IFS= read -r p; do [ -z "$p" ] || layers[$p]=1; done < <(jq -r '.standards.test_layers[].name' <<<"$config")
 for wf in "$repo"/.github/workflows/*.yml; do
   [ -f "$wf" ] || continue
   while IFS= read -r j; do [ -z "$j" ] || jobs[$j]=1; done < <(awk '/^jobs:/ { on = 1; next } on && /^  [^ #][^:]*:/ { sub(/^  /, ""); sub(/:.*/, ""); print }' "$wf")
@@ -104,6 +113,33 @@ check_plan() {
   gap "$plan_section" "$n" "test file $first names no execution path: a test layer, CI job \`<job>\` or manual verification"
 }
 
+check_machine() {
+  if [[ $1 != *"$arrow"* ]]; then gap "$ac_section" "$n" "machine criterion has no $arrow"
+  elif ! [[ $1 =~ $machine_form ]]; then gap "$ac_section" "$n" "machine criterion has no single backticked command before $arrow"
+  elif ! [[ ${BASH_REMATCH[1]} =~ $expectation ]]; then
+    gap "$ac_section" "$n" "machine criterion expects neither exit <n>, prints \`<text>\` nor contains \`<text>\`"
+  fi
+}
+
+check_test() {
+  local first t
+  first=$(tokens "$1" | head -n 1)
+  is_test_file "$first" || gap "$ac_section" "$n" "test criterion names no test file first: ${first:-none}"
+  while IFS= read -r t; do [ -n "${layers[$t]:-}" ] && return 0; done < <(tokens "$1" | tail -n +2)
+  gap "$ac_section" "$n" "test criterion names no layer of test_layers"
+}
+
+check_criterion() {
+  local text=${1#- \[?\] } kind=$default_kind
+  if [[ $text =~ $kind_prefix ]]; then kind=${BASH_REMATCH[1]} text=${text#*:}; fi
+  criteria+=("$n $kind")
+  case $kind in
+    machine) check_machine "$text" ;;
+    test) check_test "$text" ;;
+  esac
+}
+
+criteria=()
 declare -A heading_line=() has_content=()
 section='' sub='' in_fence=0 n=0
 while IFS= read -r line; do
@@ -120,7 +156,9 @@ while IFS= read -r line; do
   [[ $line =~ [^[:space:]] ]] || continue
   [ -z "$section" ] || has_content[$section]=1
   case $section in
-    "$ac_section") [[ $line =~ $checkbox ]] || gap "$ac_section" "$n" "not a checkbox line" ;;
+    "$ac_section")
+      if ! [[ $line =~ $checkbox ]]; then gap "$ac_section" "$n" "not a checkbox line"
+      elif ((!in_fence)); then check_criterion "$line"; fi ;;
     "$files_section") ((listed)) && ! [[ $sub =~ $new_sub ]] && check_paths "$line" ;;
     "$plan_section") ((listed)) && check_plan "$line" ;;
   esac
@@ -130,5 +168,7 @@ for s in "${required_sections[@]}"; do
   if [ -z "${heading_line[$s]:-}" ]; then gap "$s" null "missing heading ## $s"
   elif [ -z "${has_content[$s]:-}" ]; then gap "$s" "${heading_line[$s]}" "empty section"; fi
 done
-printf '%s\n' "${gaps[@]+"${gaps[@]}"}" | jq -s '{gaps: sort_by(.line // 0)}'
+criteria_json=$(printf '%s\n' "${criteria[@]+"${criteria[@]}"}" |
+  jq -Rn '[inputs | select(length > 0) | split(" ") | {line: (.[0] | tonumber), kind: .[1]}]')
+printf '%s\n' "${gaps[@]+"${gaps[@]}"}" | jq -s --argjson c "$criteria_json" '{gaps: sort_by(.line // 0), criteria: $c}'
 [ "${#gaps[@]}" -eq 0 ] || exit 2
