@@ -8,7 +8,11 @@
 
 ## Acceptance Criteria
 
-- [ ] <A command and its exit code or output, or a file and what it contains.>
+- [ ] machine: `<command>` → exit 0
+- [ ] machine: `<command>` → prints `<its whole output>`
+- [ ] machine: `<command>` → contains `<part of its output>`
+- [ ] test: `tests/<test file>` covers <the behaviour>, in layer `unit`
+- [ ] judgment: <only what no command or test can decide>
 - [ ] <one line per entry of ac_templates, verbatim>
 
 ## Files to Touch
@@ -17,7 +21,7 @@
 - `<path>`
 
 ### Changed
-- `<path>`
+- <path>, backticked in the issue
 
 ## Test Plan
 

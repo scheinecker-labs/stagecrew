@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Usage: tests/spec-check.test.sh
 # Runs scripts/spec-check on issue bodies against a fixture repository with a workflow, built at
-# runtime, and against tests/stubs/gh; checks the fixed sentences of skills/create-issue/SKILL.md.
+# runtime, and against tests/stubs/gh; checks skills/create-issue/template.md against this
+# repository and the fixed sentences of skills/create-issue/SKILL.md.
 # Exit: 0 all passed, 1 a case failed.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 check=$root/scripts/spec-check
 create_skill=$root/skills/create-issue/SKILL.md
+template=$root/skills/create-issue/template.md
 work=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 export TMPDIR=$work/tmp
@@ -86,6 +88,32 @@ printf '%s\n' '## Idea' '' 'An idea.' '' '## Spec' '' '1. A spec.' '' '## Accept
 
 run clean 0 "$check" "$repo" --body-file "$clean"
 expect clean .gaps '[]'
+expect clean-untagged .criteria '[{"line":11,"kind":"judgment"},{"line":12,"kind":"judgment"}]'
+
+file=$(copy kinds)
+replace "$file" 'Acceptance Criteria' \
+  '- [ ] machine: `scripts/build` → exit 0' \
+  '- [x] machine: `jq -r .version stagecrew.json` → prints `1.0.0`' \
+  '- [ ] machine:`tests/run && tests/lint` → contains `all passed`' \
+  '- [ ] test: `tests/a.test.sh` covers the parser, in layer `unit`' \
+  '- [ ] judgment: The output reads well.' \
+  '- [ ] An untagged line.' \
+  '- [ ] machine: `scripts/build` exits 0' \
+  '- [ ] machine: scripts/build → exit 0' \
+  '- [ ] machine: `scripts/build` `tests/run` → exit 0' \
+  '- [ ] machine: `scripts/build` → returns `0`' \
+  '- [ ] test: `tests/a.test.sh` in layer `e2e`' \
+  '- [ ] test: `scripts/build` in layer `unit`'
+run kinds 2 "$check" "$repo" --body-file "$file"
+first=$(grep -n -m1 'machine: `scripts/build` → exit 0' "$file" | cut -d: -f1)
+expect kinds '[.criteria[].kind]' \
+  '["machine","machine","machine","test","judgment","judgment","machine","machine","machine","machine","test","test"]'
+expect kinds-lines '[.criteria[].line]' "[$(seq -s, "$first" $((first + 11)))]"
+expect kinds-gaps '[.gaps[] | [.line - '"$first"', .problem]]' \
+  '[[6,"machine criterion has no →"],[7,"machine criterion has no single backticked command before →"],[8,"machine criterion has no single backticked command before →"],[9,"machine criterion expects neither exit <n>, prints `<text>` nor contains `<text>`"],[10,"test criterion names no layer of test_layers"],[11,"test criterion names no test file first: scripts/build"]]'
+
+run template 0 "$check" "$root" --body-file "$template"
+expect template '[.criteria[].kind] | unique' '["judgment","machine","test"]'
 
 file=$(copy no-plan)
 replace "$file" 'Files to Touch' '- `tests/test_gates.py`'
@@ -186,7 +214,8 @@ flat=$(tr '\n' ' ' <"$create_skill" | tr -s ' ')
 for sentence in \
   'Run `scripts/spec-check <repo-path> --body-file <file>` before `gh issue create`.' \
   'On exit 2, show the gaps and file nothing.' \
-  '**Test Plan**: every list line whose first backticked token is a test file names how it runs:'; do
+  '**Test Plan**: every list line whose first backticked token is a test file names how it runs:' \
+  'Prefer `machine`, then `test`; use `judgment` only for what no command or test can decide'; do
   [[ $flat == *"$sentence"* ]] || fail "create-issue SKILL.md lacks: $sentence"
 done
 old_plan_rule='starts with a test file'

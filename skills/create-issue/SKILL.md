@@ -17,9 +17,14 @@ file.
 2. Ask the author what the idea leaves open: behaviour, inputs and outputs, the files it touches.
    Decide nothing for the author.
 3. Write the body from `template.md` next to this file, every section filled and in its order:
-   - **Acceptance Criteria**: one checkbox line each, each naming an observable: a command and its
-     exit code or output, or a file and what it contains. Every entry of `ac_templates` is a
-     criterion, verbatim.
+   - **Acceptance Criteria**: one checkbox line each, each naming an observable and starting with
+     its kind. Prefer `machine`, then `test`; use `judgment` only for what no command or test can
+     decide: readability, structure, "nothing more than needed". Every entry of `ac_templates` is
+     a criterion, verbatim.
+     - `machine:` one backticked command, `→` and one expectation: `exit <n>`, `prints` and a
+       backticked text equal to the trimmed output, or `contains` and a backticked text in it.
+     - `test:` a backticked test file first and a backticked layer name of `test_layers`.
+     - `judgment:` free text.
    - **Files to Touch**: every path the change touches, in backticks; paths that do not exist yet
      go under `### New`.
    - **Test Plan**: every list line whose first backticked token is a test file names how it runs:
