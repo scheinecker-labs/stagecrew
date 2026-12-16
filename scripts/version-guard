@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Usage: scripts/version-guard <base-ref> <pr-title>
+# Compares .version of .claude-plugin/plugin.json at <base-ref> with the working tree. A change passes
+#   only when <pr-title> starts with "release:" and the new version is X.Y.Z, greater than the base,
+#   with docs/release-notes/<version>.md present. A version in .claude-plugin/marketplace.json fails.
+# Exit: 0 passes; 1 refused, one line on stdout naming the condition; 3 unavailable (usage, a file or
+#   ref unreadable), one line on stderr only.
+set -euo pipefail
+unavailable() { echo "version-guard: unavailable: $1" >&2; exit 3; }
+refuse() { echo "$1"; exit 1; }
+[ "$#" -eq 2 ] || unavailable "usage: version-guard <base-ref> <pr-title>"
+base_ref=$1 title=$2
+plugin=.claude-plugin/plugin.json
+marketplace=.claude-plugin/marketplace.json
+release_prefix='release:'
+version_re='^[0-9]+\.[0-9]+\.[0-9]+$'
+
+top=$(git rev-parse --show-toplevel 2>/dev/null) || unavailable "not a git repository: $PWD"
+cd "$top"
+git rev-parse --verify --quiet "$base_ref^{commit}" >/dev/null || unavailable "ref not readable: $base_ref"
+
+# Usage: version_of <json>; prints .version when it is a non-empty string, else fails.
+version_of() { jq -er '.version | strings | select(length > 0)' <<<"$1" 2>/dev/null; }
+
+[ -f "$marketplace" ] && [ -r "$marketplace" ] || unavailable "file not readable: $marketplace"
+versioned=$(jq -r '.plugins[] | select(has("version")) | .name' "$marketplace" 2>/dev/null) ||
+  unavailable "file not readable: $marketplace"
+[ -z "$versioned" ] || refuse "plugin entry in $marketplace carries a version: ${versioned//$'\n'/, }"
+
+[ -f "$plugin" ] && [ -r "$plugin" ] || unavailable "file not readable: $plugin"
+new=$(version_of "$(<"$plugin")") || unavailable "no version in $plugin"
+base_json=$(git show "$base_ref:$plugin" 2>/dev/null) || unavailable "file not readable: $base_ref:$plugin"
+base=$(version_of "$base_json") || unavailable "no version in $base_ref:$plugin"
+
+[ "$new" = "$base" ] && exit 0
+[[ $title == "$release_prefix"* ]] || refuse "version changes only in a release pull request"
+
+# Usage: greater <a> <b>; 0 when both are X.Y.Z and <a> is numerically greater than <b>.
+greater() {
+  [[ $1 =~ $version_re && $2 =~ $version_re ]] || return 1
+  local -a a b
+  local i
+  IFS=. read -r -a a <<<"$1"
+  IFS=. read -r -a b <<<"$2"
+  for i in 0 1 2; do
+    if ((10#${a[i]} != 10#${b[i]})); then return $((10#${a[i]} > 10#${b[i]} ? 0 : 1)); fi
+  done
+  return 1
+}
+
+[[ $new =~ $version_re ]] || refuse "version $new is not of the form X.Y.Z"
+greater "$new" "$base" || refuse "version $new is not greater than $base"
+notes=docs/release-notes/$new.md
+[ -f "$notes" ] || refuse "release notes missing: $notes"
+exit 0

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Usage: scripts/release-next [patch|minor|major|<X.Y.Z>]
+# Prints the next version after the highest tag v<X.Y.Z>; default patch, an explicit X.Y.Z as given.
+# Exit: 0 printed; 1 an explicit X.Y.Z not greater than the last tag, one line on stderr;
+#   3 unavailable (usage, an invalid argument, no tag v<X.Y.Z>), one line on stderr only.
+set -euo pipefail
+unavailable() { echo "release-next: unavailable: $1" >&2; exit 3; }
+usage="usage: release-next [patch|minor|major|<X.Y.Z>]"
+[ "$#" -le 1 ] || unavailable "$usage"
+step=${1:-patch}
+version_re='^[0-9]+\.[0-9]+\.[0-9]+$'
+tag_re='^v[0-9]+\.[0-9]+\.[0-9]+$'
+
+case $step in
+  patch | minor | major) ;;
+  *) [[ $step =~ $version_re ]] || unavailable "$usage" ;;
+esac
+
+tags=$(git tag --list 'v*' --sort=-v:refname 2>/dev/null) || unavailable "not a git repository: $PWD"
+last=$(grep -E -m 1 "$tag_re" <<<"$tags") || unavailable "no tag v<X.Y.Z>"
+last=${last#v}
+IFS=. read -r major minor patch <<<"$last"
+major=$((10#$major)) minor=$((10#$minor)) patch=$((10#$patch))
+
+case $step in
+  patch) echo "$major.$minor.$((patch + 1))" ;;
+  minor) echo "$major.$((minor + 1)).0" ;;
+  major) echo "$((major + 1)).0.0" ;;
+  *)
+    IFS=. read -r want_major want_minor want_patch <<<"$step"
+    for pair in "$want_major $major" "$want_minor $minor" "$want_patch $patch"; do
+      read -r want have <<<"$pair"
+      if ((10#$want != have)); then
+        if ((10#$want > have)); then echo "$step"; exit 0; fi
+        break
+      fi
+    done
+    echo "release-next: $step is not greater than the last tag v$last" >&2
+    exit 1
+    ;;
+esac
