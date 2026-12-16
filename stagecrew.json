@@ -34,5 +34,10 @@
   "ac_templates": [
     "tests/lint and tests/run pass",
     "Every new or changed script has tests under tests/"
+  ],
+  "test_layers": [
+    { "name": "unit", "command": "tests/run" },
+    { "name": "integration", "command": "bash tests/work-issue.test.sh" },
+    { "name": "smoke", "command": "scripts/config-check ." }
   ]
 }
