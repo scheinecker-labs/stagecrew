@@ -215,8 +215,7 @@ body=$(jq -r --arg header "## [stage:$stage] $verdict" --arg base "$base_name" -
         else $by_name[.command] as $c | "\(.verdict) `\(.command)`: \(side($c.base_exit)) on base, \(side($c.branch_exit)) on the branch." end),
         "recurrence: tester/\(.class)")] | join("\n")' <<<"$result")
 target=$(cd "$repo" && gh repo view --json nameWithOwner 2>/dev/null | jq -r .nameWithOwner 2>/dev/null) || target=''
-[[ $target =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || target=''
-outbound_redact "$target" "$body"
+outbound_redact "$target" "$body" "$repo"
 body=$outbound_text$'\n\n'${outbound_note:+$outbound_note$'\n'}$audit
 (cd "$repo" && gh issue comment "$issue" --body "$body" >/dev/null 2>&1) || unavailable "comment not posted on issue $issue"
 jq -c --argjson n "$outbound_removed" '. + {outbound_removed: $n}' <<<"$result"

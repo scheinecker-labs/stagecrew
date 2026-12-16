@@ -13,6 +13,10 @@ export PATH="$root/tests/stubs:$PATH"
 export GH_STUB_DIR=$work/gh
 failures=0
 target=example/project
+# The checkout a bare owner/repo is looked for in: the current directory, outside any git work tree.
+checkout=$work/checkout
+mkdir -p "$checkout"
+cd "$checkout"
 
 fail() { echo "not ok: $*"; failures=$((failures + 1)); }
 repeat() { printf "%0.s$1" $(seq "$2"); }
@@ -119,9 +123,44 @@ visibility "$target" false
 run "target unknown" 0 "see $url" ''
 expect "target unknown" .unchecked '["private-repo"]'
 
+run "target not owner/repo" 0 "see $url" "not a slug"
+expect "target not owner/repo" .unchecked '["private-repo"]'
+
+# AC: a bare owner/repo reported private gives private-repo; one answering 404 or a path in the
+# checkout gives no finding and no unchecked.
+run "bare private" 1 $'first line\nsee example/secret' "$target"
+expect "bare private" . '{"findings":[{"line":2,"class":"private-repo"}],"unchecked":[]}'
+run "bare private redacted" 0 "see example/secret." "$target" --redact
+[ "$(head -1 <<<"$out")" = "see [removed: private-repo]." ] || fail "bare private redacted: $out"
+run "bare 404" 0 "see example/gone" "$target"
+expect "bare 404" . '{"findings":[],"unchecked":[]}'
+run "bare other failure" 0 "see example/flaky" "$target"
+expect "bare other failure" . '{"findings":[],"unchecked":[]}'
+visibility example/hidden true
+mkdir -p "$checkout/example/hidden"
 rm -f "$GH_STUB_DIR/calls"
-run "bare owner/repo not looked up" 0 "scripts/tester and example/secret" "$target"
-[ "$(lookups)" -eq 0 ] || fail "bare owner/repo: $(lookups) lookups"
+run "bare path in the checkout" 0 "see example/hidden" "$target"
+expect "bare path in the checkout" . '{"findings":[],"unchecked":[]}'
+[ "$(lookups)" -eq 0 ] || fail "bare path in the checkout: $(lookups) lookups"
+
+# AC: more than 20 lookups list private-repo in unchecked. Every lookup answers, so the cap alone
+# makes it unchecked; 19 mentions and the target are 20 lookups, still all checked.
+mentions() { for i in $(seq "$1"); do visibility "example/r$i" false; printf 'example/r%s#1 ' "$i"; done; }
+for count in 19 25; do
+  rm -f "$GH_STUB_DIR/calls"
+  run "$count mentions" 0 "$(mentions "$count")" "$target"
+  [ "$(lookups)" -eq 20 ] || fail "$count mentions: $(lookups) lookups, want 20"
+done
+expect "more than 20 lookups" . '{"findings":[],"unchecked":["private-repo"]}'
+
+# A github.com URL under one of GitHub's own routes, or on a host below github.com, names no
+# repository and is not looked up; nor is a relative path with a home segment a private path.
+rm -f "$GH_STUB_DIR/calls"
+no_repository=$(printf 'https://%s\n' github.com/user-attachments/assets/1a2b github.com/orgs/example/projects/1 \
+  gist.github.com/alice/0123abcd api.github.com/repos/example/gone)
+run "no repository named" 0 "$no_repository"$'\n'"see frontend/src/pages/home/hero/Hero.tsx" "$target"
+expect "no repository named" . '{"findings":[],"unchecked":[]}'
+[ "$(lookups)" -eq 0 ] || fail "no repository named: $(lookups) lookups"
 
 # AC: --patterns prints the four shared classes as JSON.
 out=$("$check" --patterns </dev/null)
@@ -129,7 +168,6 @@ expect "patterns" 'keys_unsorted' '["credential","private-host","private-path","
 expect "patterns are strings" '[.[] | type] | unique' '["string"]'
 
 run "usage" 3 "" "$target" --other
-run "not owner/repo" 3 "" "not a slug"
 
 [ "$failures" -eq 0 ] && echo "outbound-check: all passed"
 exit $((failures > 0))

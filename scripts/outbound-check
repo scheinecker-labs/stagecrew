@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
 # Usage: scripts/outbound-check <target-repo> [--redact] < <text>
 #        scripts/outbound-check --patterns
-# Checks a text before it is posted to <target-repo> (owner/repo; empty when unknown) and prints
-#   {findings: [{line, class}], unchecked: [class]}, never the matched text. Classes: credential,
-#   private-host, private-path, email (noreply addresses pass) and private-repo: a github.com URL or
-#   a cross-repository reference (owner/repo followed by #<number> or @<sha>) naming a repository
-#   that gh api repos/<owner>/<repo> reports private or answers with HTTP 404, checked only when
-#   <target-repo> is public. A bare owner/repo is no mention: it is a path or a branch as often.
-#   Any other lookup failure, or an unknown or failed <target-repo>, lists private-repo in unchecked.
+# Checks a text before it is posted to <target-repo> (owner/repo; unknown when empty or not of that
+#   form) and prints {findings: [{line, class}], unchecked: [class]}, never the matched text.
+#   Classes: credential, private-host, private-path (an absolute path), email (noreply addresses
+#   pass) and private-repo, checked only when <target-repo> is public:
+#   - a github.com URL naming a repository (its first segment none of GitHub's own routes), or a
+#     cross-repository reference (owner/repo followed by #<number> or @<sha>), that gh api
+#     repos/<owner>/<repo> reports private or answers with HTTP 404; any other lookup failure lists
+#     private-repo in unchecked;
+#   - a bare owner/repo, both parts valid GitHub names and not a path in the checkout (the git work
+#     tree of the current directory, else the directory), that gh api reports private; a 404 or any
+#     other failure of its lookup is ignored.
+#   An unknown or failed <target-repo>, or more than 20 lookups for one text, lists private-repo in
+#   unchecked.
 # --redact prints the text with each flagged passage replaced by [removed: <class>] and, when
 #   anything was replaced, a last line "outbound-check: <n> passages removed (<classes>)".
 # --patterns prints {<class>: <regex>} for credential, private-host, private-path and email, which
@@ -26,14 +32,23 @@ private_ipv4="(^|[^0-9.])(10\.$octet|172\.(1[6-9]|2[0-9]|3[01])|192\.168|100\.(6
 # The suffix must end the name: settings.local.json and self.local_cache are not host names.
 host_end='([^A-Za-z0-9._-]|\.([^A-Za-z0-9]|$)|$)'
 private_host="$private_ipv4|[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.(ts\.net|internal|local|lan)$host_end"
-private_path='/[h]ome/[A-Za-z0-9._-]+/|/[U]sers/[A-Za-z0-9._-]+/|/[r]oot/'
+# An absolute path only: a relative path with a home segment, such as pages/home/hero/, is no home
+# directory.
+private_path='(^|[^A-Za-z0-9._~-])(/[h]ome/[A-Za-z0-9._-]+/|/[U]sers/[A-Za-z0-9._-]+/|/[r]oot/)'
 email='[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
 noreply_email='(@users\.noreply\.github\.com$|^noreply@)'
-owner='(?<owner>[A-Za-z0-9][A-Za-z0-9-]*)'
-repo_name='(?<repo>[A-Za-z0-9_.-]*[A-Za-z0-9_-])'
-url_mention="(https?://)?(www\\.)?github\\.com/$owner/$repo_name(/[^\\s<>()\\[\\]\"\\x27\\x60]*)?"
+slug='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+# GitHub's naming rules: an account of up to 39 letters, digits and single inner hyphens; a
+# repository of up to 100 letters, digits, '.', '_' and '-'.
+owner='(?<owner>[A-Za-z0-9](-?[A-Za-z0-9]){0,38})'
+repo_name='(?<repo>[A-Za-z0-9_.-]{0,99}[A-Za-z0-9_-])'
+# First segments of a github.com URL that are GitHub's own routes, never an account.
+github_routes='about|account|advisories|apps|codespaces|collections|contact|copilot|customer-stories|dashboard|discussions|enterprise|enterprises|events|explore|features|issues|join|login|logout|marketplace|new|notifications|organizations|orgs|pricing|pulls|readme|search|security|sessions|settings|signup|site|sponsors|stars|team|topics|trending|user-attachments|users|watching'
+url_mention="(?<![A-Za-z0-9.-])(https?://)?(www\\.)?github\\.com/(?!(?i:$github_routes)/)$owner/$repo_name(/[^\\s<>()\\[\\]\"\\x27\\x60]*)?"
 reference_mention="(?<![A-Za-z0-9_.~/@-])$owner/$repo_name(#[0-9]+|@[0-9a-f]{7,40})(?![A-Za-z0-9_])"
+bare_mention="(?<![A-Za-z0-9_.~/@-])$owner/$repo_name(?![A-Za-z0-9_/@-]|[.#][A-Za-z0-9_-])"
 not_found='HTTP 404'
+max_lookups=20
 mention='def mention: [.captures[] | select(.name) | {(.name): .string}] | add
   | "\(.owner)/\(.repo | sub("\\.git$"; ""))" | ascii_downcase;'
 repo_class=private-repo
@@ -46,9 +61,11 @@ if [ "$#" -eq 1 ] && [ "$1" = --patterns ]; then
 fi
 { [ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && [ "$2" = --redact ]; }; } || unavailable "$usage"
 target=$1 redact=${2:+true}
-[[ -z $target || $target =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || unavailable "not owner/repo: '$target'"
+[[ $target =~ $slug ]] || target=''
+target=${target,,}
 text=$(cat; echo .)
 text=${text%.}
+checkout=$(git rev-parse --show-toplevel 2>/dev/null) || checkout=$PWD
 
 # Usage: visibility <owner/repo>; prints private, public, or 404 for HTTP 404; returns 1 on any other
 # failure.
@@ -63,31 +80,66 @@ visibility() {
   fi
 }
 
-mentions=$(jq -nr --arg t "$text" --arg url "$url_mention" --arg ref "$reference_mention" \
-  "$mention"' [$t | match($url, $ref; "g") | mention] | unique | .[]')
-flagged=() unchecked=()
-if [ -n "$mentions" ]; then
+# Usage: look <owner/repo>; sets state[<owner/repo>] to private, public, 404 or failed, once per
+# name, or returns 1 when the lookups for this text are used up.
+declare -A state=()
+lookups=0
+look() {
+  [ -z "${state[$1]+set}" ] || return 0
+  [ "$lookups" -lt "$max_lookups" ] || return 1
+  lookups=$((lookups + 1))
+  state[$1]=$(visibility "$1") || state[$1]=failed
+}
+json_list() { jq -nc '$ARGS.positional' --args "$@"; }
+
+# One line per mention: "full <owner/repo>" for a URL or a reference, "bare <as written>" otherwise.
+listed=$(jq -nr --arg t "$text" --arg url "$url_mention" --arg ref "$reference_mention" --arg bare "$bare_mention" \
+  "$mention"' ([$t | match($url, $ref; "g") | mention] | unique | .[] | "full \(.)"),
+  ([$t | match($bare; "g") | .string] | unique | .[] | "bare \(.)")')
+full=() bare=()
+while read -r form name; do
+  case $form in
+    full) full+=("$name") ;;
+    bare) [ -e "$checkout/$name" ] || bare+=("${name,,}") ;;
+  esac
+done <<<"$listed"
+# A full mention answering 404 is flagged too; a bare one only when it is reported private.
+flagged=() flagged_bare=() unchecked=()
+if [ "${#full[@]}" -gt 0 ] || [ "${#bare[@]}" -gt 0 ]; then
   err_file=$(mktemp)
   trap 'rm -f "$err_file"' EXIT
-  if [ -z "$target" ] || ! command -v gh >/dev/null 2>&1 || ! state=$(visibility "$target") || [ "$state" = 404 ]; then
+  if [ -z "$target" ] || ! command -v gh >/dev/null 2>&1 || ! look "$target"; then
     unchecked=("$repo_class")
-  elif [ "$state" = public ]; then
-    while IFS= read -r name; do
-      [ "$name" != "${target,,}" ] || continue
-      if ! state=$(visibility "$name"); then unchecked=("$repo_class"); continue; fi
-      [ "$state" = public ] || flagged+=("$name")
-    done <<<"$mentions"
+  elif [ "${state[$target]}" = failed ] || [ "${state[$target]}" = 404 ]; then
+    unchecked=("$repo_class")
+  elif [ "${state[$target]}" = public ]; then
+    for name in "${full[@]+"${full[@]}"}" "${bare[@]+"${bare[@]}"}"; do
+      look "$name" || { unchecked=("$repo_class"); break; }
+    done
+    for name in "${full[@]+"${full[@]}"}"; do
+      case ${state[$name]:-} in
+        private | 404) flagged+=("$name") ;;
+        failed) unchecked=("$repo_class") ;;
+      esac
+    done
+    for name in "${bare[@]+"${bare[@]}"}"; do
+      [ "${state[$name]:-}" != private ] || flagged_bare+=("$name")
+    done
   fi
 fi
 
 result=$(jq -nc --arg t "$text" --argjson p "$patterns" --arg noreply "$noreply_email" --arg url "$url_mention" \
-  --arg ref "$reference_mention" --arg repo_class "$repo_class" --argjson flagged \
-  "$(jq -nc '$ARGS.positional' --args "${flagged[@]+"${flagged[@]}"}")" "$mention"'
-  # A private-host match carries the character on either side that bounds the name; the passage
-  # is the name alone.
+  --arg ref "$reference_mention" --arg bare "$bare_mention" --arg repo_class "$repo_class" \
+  --argjson flagged "$(json_list "${flagged[@]+"${flagged[@]}"}")" \
+  --argjson flagged_bare "$(json_list "${flagged_bare[@]+"${flagged_bare[@]}"}")" "$mention"'
+  # A private-host match carries the character on either side that bounds the name, a private-path
+  # match the one before the path; the passage is the name or the path alone.
   def passage($class): if $class == "private-host"
     then (.string | capture("^(?<a>[^A-Za-z0-9]*)(?<b>.*[A-Za-z0-9])") | {offset: (.a | length), length: (.b | length)}) as $s
       | {offset: (.offset + $s.offset), length: $s.length}
+    elif $class == "private-path"
+    then (.string | capture("^(?<a>[^/]*)") | .a | length) as $lead
+      | {offset: (.offset + $lead), length: (.length - $lead)}
     else {offset, length} end;
   # Replaces the passages right to left, then looks again: a match that ends in a boundary character
   # hides a match that starts with it.
@@ -104,12 +156,14 @@ result=$(jq -nc --arg t "$text" --argjson p "$patterns" --arg noreply "$noreply_
     {class: "private-path", re: $p["private-path"], flags: "", keep: false},
     {class: "email", re: $p.email, flags: "i", keep: "noreply"},
     {class: $repo_class, re: $url, flags: "", keep: "public"},
-    {class: $repo_class, re: $ref, flags: "", keep: "public"}];
+    {class: $repo_class, re: $ref, flags: "", keep: "public"},
+    {class: $repo_class, re: $bare, flags: "", keep: "not-private"}];
   [$t | split("\n") | to_entries[] | .key as $i
     | reduce checks[] as $c ({text: .value, hits: []};
         (.text | scrub($c.class; $c.re; $c.flags;
           if $c.keep == "noreply" then .string | test($noreply; "i")
           elif $c.keep == "public" then mention | IN($flagged[]) | not
+          elif $c.keep == "not-private" then mention | IN($flagged_bare[]) | not
           else false end)) as $r
         | .text = $r.text | .hits += [range($r.n) | {line: ($i + 1), class: $c.class}])] as $lines
   | [$lines[].hits[]] as $hits
@@ -122,6 +176,6 @@ if [ "$redact" = true ]; then
     + "outbound-check: \(.removed) passages removed (\(.classes | join(", ")))\n" end)' <<<"$result"
   exit 0
 fi
-jq -c --argjson u "$(jq -nc '$ARGS.positional' --args "${unchecked[@]+"${unchecked[@]}"}")" \
+jq -c --argjson u "$(json_list "${unchecked[@]+"${unchecked[@]}"}")" \
   '{findings: [.findings[] | {line, class}], unchecked: $u}' <<<"$result"
 jq -e '.findings == []' <<<"$result" >/dev/null || exit 1

@@ -4,11 +4,11 @@
 #   gh issue create|edit, gh pr create|edit|comment, and gh api on an issue or PR comments endpoint.
 #   The text comes from --body, --body-file or -F body=@<file>, or -f body=. The target repository
 #   comes from --repo, a repos/<owner>/<repo>/ path or a github.com selector URL, else from gh repo
-#   view in the event's cwd. Attempts with findings are counted per session, target and issue or PR
-#   (new-issue, new-pr for a create call) in a state file under the system temp directory; a clean
-#   text resets the count. Attempts 1 and 2 are denied, naming each line and class; attempt 3 is
-#   allowed with the text redacted in place: the body file rewritten, an inline body through the
-#   updated input.
+#   view in the event's cwd, where the check also runs. Attempts with findings are counted per
+#   session, target and issue or PR (new-issue, new-pr for a create call) in a state file under the
+#   system temp directory; a clean text resets the count. Attempts 1 and 2 are denied, naming each
+#   line and class; attempt 3 is allowed with the text redacted in place: the body file rewritten,
+#   an inline body through the updated input.
 # Only a single plain gh command is read: an operator, a redirection, a substitution, a variable, a
 #   glob or a body on stdin makes the call one it cannot parse, and it is let through unchanged, as
 #   it is when the check cannot run.
@@ -19,9 +19,11 @@ check=$here/../scripts/outbound-check
 redacted_attempt=3
 state_dir=${TMPDIR:-/tmp}
 github_url='^https?://(www\.)?github\.com/([^/]+/[^/]+)/(issues|pull)/([0-9]+)'
-slug='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
 comments_endpoint='^/?repos/([^/]+/[^/]+)/(issues|pulls)/(([0-9]+)/comments|comments/([0-9]+))/?$'
-flags_without_value=' -w --web -e --editor -d --draft -f --fill --fill-first --fill-verbose --edit-last --create-if-none --delete-last --yes --no-maintainer-edit --dry-run --recover --paginate -i --include --silent --verbose --slurp '
+# A command whose first word is not gh is passed over before it is parsed.
+gh_first='^[[:space:]]*([^[:space:]]*/)?gh[[:space:]]'
+# The boolean flags of gh issue comment|create|edit, gh pr create|edit|comment and gh api.
+flags_without_value=' -w --web -e --editor -d --draft -f --fill --fill-first --fill-verbose --edit-last --create-if-none --delete-last --yes --no-maintainer-edit --dry-run --remove-milestone --remove-parent --remove-type --allow-escape-sequences --paginate -i --include --silent --verbose --slurp '
 # The hook never blocks a run on its own failure.
 trap 'exit 0' EXIT
 command -v jq >/dev/null 2>&1 || exit 0
@@ -66,7 +68,7 @@ value() { if [[ ${words[$1]} == --*=* ]]; then printf '%s' "${words[$1]#*=}"; el
 # Reads the call: sets repo, key, and either file (a body file) or at and prefix (the word holding an
 # inline body, and what precedes the body in it). Returns 1 for a call that posts no text.
 read_call() {
-  local i w kind=${words[1]:-} verb=${words[2]:-} selector='' field
+  local i w kind=${words[1]:-} verb=${words[2]:-} selector='' field='' flag method=''
   repo='' key='' file='' at=-1 prefix=''
   case $kind in
     issue | pr)
@@ -88,22 +90,25 @@ read_call() {
       else key=${selector:-current}; fi ;;
     api)
       for ((i = 2; i < ${#words[@]}; i++)); do
-        w=${words[i]}
+        w=${words[i]} flag=''
+        # A field flag's value follows as the next word, after = in the long form, or attached to
+        # the short form (-fbody=...).
         case $w in
-          -X | --method | --method=*) [ "$(value "$i" | tr '[:lower:]' '[:upper:]')" != GET ] || return 1 ;;
-          -f | --raw-field | -F | --field)
-            field=${words[i + 1]:-}
-            case $w/$field in
-              -F/body=@* | --field/body=@*) file=${field#body=@} at=-1 ;;
-              */body=*) file='' at=$((i + 1)) prefix=body= ;;
-            esac
-            i=$((i + 1))
-            continue ;;
-          -*) ;;
+          -X | --method) method=${words[i + 1]:-} i=$((i + 1)) ;;
+          -X?*) method=${w#-X} ;;
+          --method=*) method=${w#*=} ;;
+          -f | --raw-field | -F | --field) field=${words[i + 1]:-} flag=$w i=$((i + 1)) ;;
+          -[fF]?*) flag=${w:0:2} field=${w:2} ;;
+          --raw-field=* | --field=*) flag=${w%%=*} field=${w#*=} ;;
+          -*) [[ $w == *=* || $flags_without_value == *" $w "* ]] || i=$((i + 1)) ;;
           *) [[ $w =~ $comments_endpoint ]] && repo=${BASH_REMATCH[1]} key=${BASH_REMATCH[4]:-comment-${BASH_REMATCH[5]}} ;;
         esac
-        [[ $w == -* && $w != *=* && $flags_without_value != *" $w "* ]] && i=$((i + 1))
+        case $flag/$field in
+          -F/body=@* | --field/body=@*) file=${field#body=@} at=-1 ;;
+          -?*/body=*) file='' at=$i prefix=${words[i]%"$field"}body= ;;
+        esac
       done
+      [ "$(tr '[:lower:]' '[:upper:]' <<<"$method")" != GET ] || return 1
       [ -n "$key" ] || return 1 ;;
     *) return 1 ;;
   esac
@@ -123,6 +128,7 @@ decide() {
      + if $c == "" then {} else {updatedInput: ($input.tool_input + {command: $c})} end)}'
 }
 
+[[ $cmd =~ $gh_first ]] || exit 0
 split "${cmd%"${cmd##*[![:space:]]}"}" || exit 0
 [[ ${words[0]:-} == gh || ${words[0]:-} == */gh ]] || exit 0
 read_call || exit 0
@@ -132,17 +138,21 @@ if [ -n "$file" ]; then
 else
   text=${words[at]#"$prefix"}
 fi
-repo=${repo#*/*/}
-if [[ ! $repo =~ $slug ]]; then
-  repo=$(cd "$dir" 2>/dev/null && gh repo view --json nameWithOwner 2>/dev/null | jq -r .nameWithOwner 2>/dev/null) || repo=''
-  [[ $repo =~ $slug ]] || repo=''
-fi
+# --repo takes [HOST/]OWNER/REPO or a URL; the check takes OWNER/REPO.
+repo=${repo#*://}
+[[ $repo != */*/* ]] || repo=${repo#*/}
+[ -n "$repo" ] \
+  || repo=$(cd "$dir" 2>/dev/null && gh repo view --json nameWithOwner 2>/dev/null | jq -r .nameWithOwner 2>/dev/null) \
+  || repo=''
 
 state=$state_dir/stagecrew-outbound-${session//[^A-Za-z0-9_-]/_}.json
 counter="${repo,,}|$key"
 [ -s "$state" ] && jq -e 'type == "object"' "$state" >/dev/null 2>&1 || echo '{}' >"$state"
+# Usage: run_check [--redact]; scripts/outbound-check on the text in the call's directory, whose
+# checkout decides which bare owner/repo is a path.
+run_check() { (cd "$dir" 2>/dev/null || :; "$check" "$repo" "$@" <<<"$text"); }
 rc=0
-findings=$("$check" "$repo" <<<"$text") || rc=$?
+findings=$(run_check) || rc=$?
 # Usage: save <count>; records the attempts of this text's target, none when <count> is 0.
 save() {
   jq --arg k "$counter" --argjson n "$1" 'if $n == 0 then del(.[$k]) else .[$k] = $n end' "$state" >"$state.new"
@@ -162,7 +172,7 @@ Rewrite only these lines of the text and keep the rest as it is, then post it ag
   exit 0
 fi
 
-redacted=$("$check" "$repo" --redact <<<"$text")
+redacted=$(run_check --redact)
 save 0
 note="stagecrew outbound check, attempt $attempt: the text was posted redacted. ${redacted##*$'\n'}"
 if [ -n "$file" ]; then

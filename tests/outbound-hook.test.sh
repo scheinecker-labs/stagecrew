@@ -109,11 +109,46 @@ $(jq -r '.comments[0].body' "$GH_STUB_DIR/issue.json")"
 # The other text sources, each in a session of its own.
 sources=("gh api repos/$repo/issues/5/comments -f 'body=$finding'"
   "gh api -X POST repos/$repo/issues/5/comments -F body=@body.md"
-  "gh issue create --repo $repo --title Example --body '$finding'")
+  "gh issue create --repo $repo --title Example --body '$finding'"
+  "gh api -XPOST repos/$repo/issues/5/comments -f 'body=$finding'"
+  "gh api repos/$repo/issues/5/comments -f'body=$finding'"
+  "gh api repos/$repo/issues/5/comments --raw-field='body=$finding'"
+  "gh api repos/$repo/issues/5/comments -Fbody=@body.md"
+  "gh issue edit 3 -R $repo --remove-milestone --body '$finding'"
+  "gh pr edit 3 -R $repo --remove-milestone --body-file body.md")
 for i in "${!sources[@]}"; do
   hook "${sources[i]}" "${sources[i]}" "source-$i"
   denied "${sources[i]}" 1
 done
+hook "gh api -XGET" "gh api -XGET repos/$repo/issues/5/comments -f 'body=$finding'"
+undecided "gh api -XGET"
+
+# A --repo of the form HOST/OWNER/REPO names the same target as OWNER/REPO: a private repository
+# mentioned for a public target is found under both.
+mkdir -p "$GH_STUB_DIR/api/repos/example"
+echo '{"private": false}' >"$GH_STUB_DIR/api/repos/$repo.json"
+echo '{"private": true}' >"$GH_STUB_DIR/api/repos/example/hidden.json"
+for target in "$repo" "github.com/$repo"; do
+  hook "--repo $target" "gh issue comment 3 -R $target --body 'see example/hidden#3'" "target-${target//\//-}"
+  [ "$(decision)" = deny ] && [[ $(reason) == *"line 1: private-repo"* ]] || fail "--repo $target: $out"
+done
+
+# The check runs in the call's directory: a bare owner/repo that is a path there is no mention.
+bare="gh issue comment 3 -R $repo --body 'see example/hidden'"
+hook "bare private" "$bare" bare-1
+[ "$(decision)" = deny ] || fail "bare private: decision is '$(decision)', want deny: $out"
+mkdir -p "$work/cwd/example/hidden"
+hook "bare path in the cwd" "$bare" bare-2
+undecided "bare path in the cwd"
+
+# A command that is no gh call is passed over before it is parsed, so its length costs nothing.
+max_ms=3000
+long="python3 -c '$(printf 'x%.0s' $(seq 100000))'"
+start=$(date +%s%N)
+hook "long command" "$long"
+elapsed_ms=$((($(date +%s%N) - start) / 1000000))
+undecided "long command"
+[ "$elapsed_ms" -lt "$max_ms" ] || fail "long command: $elapsed_ms ms, want under $max_ms"
 
 [ "$failures" -eq 0 ] && echo "outbound-hook: all passed"
 exit $((failures > 0))

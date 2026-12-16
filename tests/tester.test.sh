@@ -218,9 +218,10 @@ expect "revert passes the new test: finding" .findings '[{"verdict":"FAIL","clas
 expect "no passage removed" .outbound_removed 0
 recurrence vacuous
 
-# AC: the vacuous case again, its test file under a home-directory path that the comment names: the
-# path arrives redacted, and the exit stays the vacuous case's 1.
-nested=tests/$(printf '%s/%s' home alice)/value.test.sh
+# AC: the vacuous case again, its test file under a directory named "copy:", so that the path the
+# comment names holds an absolute home-directory path: that passage arrives redacted, and the exit
+# stays the vacuous case's 1.
+nested=tests/copy:$(printf '/%s/%s' home alice)/value.test.sh
 base_repo private-path 'shopt -s nullglob globstar; for t in tests/**/*.test.sh; do bash "$t" || exit 1; done'
 write private-path value '#!/usr/bin/env bash' 'echo 1'
 on_branch private-path
@@ -229,7 +230,7 @@ write private-path "$nested" '#!/usr/bin/env bash' '[ -x ./value ]'
 finish private-path
 tester_on private-path 1
 expect "private path: verdict and removed passages" '[.verdict, .outbound_removed]' '["FAIL",1]'
-comment | grep -qF 'tests[removed: private-path]value.test.sh named by no layer' || fail "private path: not redacted: $(comment)"
+comment | grep -qF 'tests/copy:[removed: private-path]value.test.sh named by no layer' || fail "private path: not redacted: $(comment)"
 ! comment | grep -qF "$nested" || fail "private path: posted unredacted: $(comment)"
 [ "$(comment | tail -2 | head -1)" = "outbound-check: 1 passages removed (private-path)" ] \
   || fail "private path: the outbound-check line is not above the audit line: $(comment)"
