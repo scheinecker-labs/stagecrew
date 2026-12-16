@@ -18,6 +18,8 @@ passing='["success", "neutral", "skipped"]'
 check_prefix='check: '
 body_prefix='pr-body: '
 close_keyword=Closes
+# A gh stderr line that advises rather than refuses: it names --admin or starts with a hint prefix.
+hint_line='--admin|^(hint:|warning:|To )'
 usage="usage: closer <repo> <issue> <pr> --run <run.json> --config <config.json>"
 posting=false head='' notes=()
 
@@ -43,6 +45,15 @@ finish() {
     --argjson removed "$outbound_removed" '{verdict: $v, exit: $code, cause: $c, pr: $pr, head: $head,
       notes: $ARGS.positional, outbound_removed: $removed}' --args "${notes[@]+"${notes[@]}"}"
   exit "$code"
+}
+
+# Usage: refusal_line <stderr>; prints its first line that is not a hint line, else its last line.
+refusal_line() {
+  local line
+  while IFS= read -r line; do
+    [[ $line =~ $hint_line ]] || { printf '%s' "$line"; return; }
+  done <<<"$1"
+  printf '%s' "${1##*$'\n'}"
 }
 
 unavailable() {
@@ -141,7 +152,7 @@ esac
 # No author email: GitHub takes the merging account's own commit email. Only stderr is kept.
 merge_err=$(gh pr merge "$pr" --repo "$slug" --squash --match-head-commit "$head" \
   --subject "$(jq -r .title <<<"$facts") (#$pr)" --body "$close_keyword #$issue" 2>&1 >/dev/null) \
-  || unavailable "the squash-merge of PR $pr failed${merge_err:+: ${merge_err##*$'\n'}}"
+  || unavailable "the squash-merge of PR $pr failed${merge_err:+: $(refusal_line "$merge_err")}"
 notes+=("squash-merged")
 
 broken=()
