@@ -37,6 +37,10 @@ smells_unavailable='diff-smells: unavailable — '
 smells_base=''
 spec_unavailable='spec-check: unavailable — '
 gaps_heading='## [spec-check] gaps'
+# The Critic's answer: critic_head=0 leaves out its head-sha line, critic_tail follows its verdict
+# on the first line, and critic_exit is the exit scripts/critic-verdict must give. On any other
+# than 0 the parent records nothing and the drive ends with the Critic's comment refused.
+critic_head=1 critic_tail='' critic_exit=0
 # The only git identity is the fixture's own, in a global config inside the temp dir.
 export GIT_CONFIG_GLOBAL=$work/gitconfig GIT_CONFIG_NOSYSTEM=1
 git config --file "$GIT_CONFIG_GLOBAL" user.name 'Example Author'
@@ -164,9 +168,10 @@ spec_check() {
 }
 
 # Usage: dispatch; renders the brief of the stage in $step, answers with the next stubbed verdict,
-# posts and records it. A Critic's answer names the worktree's head as its head-sha.
+# posts and records it. A Critic's answer names the worktree's head as its head-sha unless
+# critic_head is 0; a refused one sets refused and records nothing.
 dispatch() {
-  local stage model effort want next verdict comment
+  local stage model effort want next verdict comment reviewed=''
   stage=$(jq -r .stage <<<"$step") model=$(jq -r .model <<<"$step") effort=$(jq -r .effort <<<"$step")
   comment=$keep/$stage.md
   dispatches=$((dispatches + 1))
@@ -188,12 +193,26 @@ dispatch() {
   queue=("${queue[@]:1}")
   [ "${next%%:*}" = "$stage" ] || { fail "$name: dispatched $stage, the next stubbed verdict is $next"; return 1; }
   verdict=${next#*:}
-  reviewed=$(git -C "$worktree" rev-parse HEAD) stage_comment "$stage" "$verdict" "$model" "$effort" >"$comment"
+  [ "$critic_head" -eq 0 ] || reviewed=$(git -C "$worktree" rev-parse HEAD)
+  reviewed=$reviewed stage_comment "$stage" "$verdict" "$model" "$effort" >"$comment"
+  if [ "$stage" = critic ] && [ -n "$critic_tail" ]; then
+    { printf '%s%s\n' "$(head -1 "$comment")" "$critic_tail"; tail -n +2 "$comment"; } >"$comment.new"
+    mv -f "$comment.new" "$comment"
+  fi
   gh issue comment "$issue" --repo "$repo" --body "$(<"$comment")"
   [ "$(tail -1 "$comment")" = "model: $model, effort: $effort, stage: $stage, verdict: $verdict" ] \
     || fail "$name: $stage comment ends with $(tail -1 "$comment")"
   if [ "$stage" = critic ]; then
-    run "$name: critic-verdict" 0 "$scripts/critic-verdict" "$comment" || return 1
+    local rc=0
+    run "$name: critic-verdict" "$critic_exit" "$scripts/critic-verdict" "$comment" || rc=1
+    printf '%s\n' "$out" >"$keep/critic-verdict.out"
+    printf '%s\n' "$err" >"$keep/critic-verdict.err"
+    [ "$rc" -eq 0 ] || return 1
+    if [ "$critic_exit" -ne 0 ]; then
+      actions+=("refused critic: exit $critic_exit")
+      refused=1
+      return 0
+    fi
     verdict=$(jq -r .verdict <<<"$out")
     : >"$keep/deferred"
     run "$name: record critic" 0 "$scripts/run-state" record critic "$verdict" --deferred-file "$keep/deferred" || return 1
@@ -283,7 +302,7 @@ open_pr() {
 drive() {
   name=$1
   shift
-  queue=("$@") actions=() briefs=() merged=0
+  queue=("$@") actions=() briefs=() merged=0 refused=0
   fixture "$name"
   keep=$work/$name/keep
   mkdir -p "$keep"
@@ -331,6 +350,7 @@ drive() {
       *) break ;;
     esac
     [ "$merged" -eq 0 ] || { actions+=("done closer: merged"); return 0; }
+    [ "$refused" -eq 0 ] || return 0
   done
   actions+=("$(jq -r '"\(.action) \(.stage): \(.reason)"' <<<"$step")")
   [ "$action" != done ] || return 0
@@ -394,6 +414,28 @@ expect_actions "dispatch validator" "dispatch implementer" "script tester" "disp
 grep -qxF "$smells_unavailable$(<"$keep/smells.err")" "${briefs[2]}" \
   || fail "smells-unavailable: the critic brief lacks the line $smells_unavailable$(<"$keep/smells.err")"
 ! grep -qF '"findings"' "${briefs[2]}" || fail "smells-unavailable: the critic brief carries a report"
+
+# AC 1: an APPROVE without a head-sha line stops at the parent, before the Closer, and the run
+# still waits for a Critic verdict.
+critic_head=0 critic_exit=5
+drive critic-no-head validator:GO implementer:PASS critic:APPROVE || fail "critic-no-head: the drive ended early"
+critic_head=1 critic_exit=0
+expect_actions "dispatch validator" "dispatch implementer" "script tester" "dispatch critic" "refused critic: exit 5"
+jq -e '.verdict == "APPROVE"' "$keep/critic-verdict.out" >/dev/null \
+  || fail "critic-no-head: critic-verdict stdout $(<"$keep/critic-verdict.out")"
+grep -qF 'no head-sha' "$keep/critic-verdict.err" || fail "critic-no-head: critic-verdict stderr $(<"$keep/critic-verdict.err")"
+run "critic-no-head: next-step after the refusal" 0 "$scripts/next-step" "$state" \
+  && { jq -e '.action == "dispatch" and .stage == "critic"' <<<"$out" >/dev/null || fail "critic-no-head: next-step $out"; }
+! calls | grep -q '^pr create' || fail "critic-no-head: a PR was opened"
+
+# AC 2: an APPROVE with text after the verdict on its first line is malformed at the parent.
+critic_tail=' extra' critic_exit=2
+drive critic-heading validator:GO implementer:PASS critic:APPROVE || fail "critic-heading: the drive ended early"
+critic_tail='' critic_exit=0
+expect_actions "dispatch validator" "dispatch implementer" "script tester" "dispatch critic" "refused critic: exit 2"
+[ -z "$(<"$keep/critic-verdict.out")" ] || fail "critic-heading: critic-verdict stdout $(<"$keep/critic-verdict.out")"
+grep -qF 'not exactly' "$keep/critic-verdict.err" || fail "critic-heading: critic-verdict stderr $(<"$keep/critic-verdict.err")"
+! calls | grep -q '^pr create' || fail "critic-heading: a PR was opened"
 
 drive validator-stop validator:STOP || fail "validator-stop: the drive ended early"
 expect_actions "dispatch validator" "stop validator: validator STOP" release cleanup
