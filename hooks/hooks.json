@@ -1,5 +1,5 @@
 {
-  "description": "stagecrew merge gate: denies a Bash call that runs gh pr merge or a gh api pull-request merge unless scripts/merge-gate passes.",
+  "description": "stagecrew hooks: the merge gate denies a Bash call that runs gh pr merge or a gh api pull-request merge unless scripts/merge-gate passes; the outbound check returns the findings of scripts/outbound-check on a text a Bash call posts through gh to the agent, and redacts it on the third attempt.",
   "hooks": {
     "PreToolUse": [
       {
@@ -8,6 +8,11 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/merge-gate-hook\"",
+            "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/outbound-hook\"",
             "timeout": 60
           }
         ]

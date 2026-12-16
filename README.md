@@ -64,6 +64,9 @@ verdict are in `skills/work-issue/config-fields.json`. Each agent stage runs on 
 Six faults are typical of AI-written code. For each one, this is what in this repository addresses
 it, and whether a script decides or a stage's brief asks for it.
 
+Every text a loop posts passes `scripts/outbound-check` first: `hooks/outbound-hook` returns its
+findings to the writing agent and redacts on the third attempt; the scripted stages redact at once.
+
 ### Superfluous comments
 
 `scripts/diff-smells` computes the comment-to-code ratio of the added lines, per file and in

@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# Usage: hooks/outbound-hook < <PreToolUse event JSON>
+# Checks the text of a Bash call that posts to GitHub with scripts/outbound-check: gh issue comment,
+#   gh issue create|edit, gh pr create|edit|comment, and gh api on an issue or PR comments endpoint.
+#   The text comes from --body, --body-file or -F body=@<file>, or -f body=. The target repository
+#   comes from --repo, a repos/<owner>/<repo>/ path or a github.com selector URL, else from gh repo
+#   view in the event's cwd. Attempts with findings are counted per session, target and issue or PR
+#   (new-issue, new-pr for a create call) in a state file under the system temp directory; a clean
+#   text resets the count. Attempts 1 and 2 are denied, naming each line and class; attempt 3 is
+#   allowed with the text redacted in place: the body file rewritten, an inline body through the
+#   updated input.
+# Only a single plain gh command is read: an operator, a redirection, a substitution, a variable, a
+#   glob or a body on stdin makes the call one it cannot parse, and it is let through unchanged, as
+#   it is when the check cannot run.
+# Exit: 0 always; a decision, when there is one, as JSON on stdout.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+check=$here/../scripts/outbound-check
+redacted_attempt=3
+state_dir=${TMPDIR:-/tmp}
+github_url='^https?://(www\.)?github\.com/([^/]+/[^/]+)/(issues|pull)/([0-9]+)'
+slug='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+comments_endpoint='^/?repos/([^/]+/[^/]+)/(issues|pulls)/(([0-9]+)/comments|comments/([0-9]+))/?$'
+flags_without_value=' -w --web -e --editor -d --draft -f --fill --fill-first --fill-verbose --edit-last --create-if-none --delete-last --yes --no-maintainer-edit --dry-run --recover --paginate -i --include --silent --verbose --slurp '
+# The hook never blocks a run on its own failure.
+trap 'exit 0' EXIT
+command -v jq >/dev/null 2>&1 || exit 0
+
+input=$(cat)
+cmd=$(jq -r '.tool_input.command // empty' <<<"$input")
+dir=$(jq -r '.cwd // empty' <<<"$input")
+session=$(jq -r '.session_id // "unknown"' <<<"$input")
+dir=${dir:-$PWD}
+
+# Usage: split <command>; sets words to the words of a single plain command, quotes removed, or
+# returns 1 when it is not one.
+split() {
+  local s=$1 i c q='' cur='' have=0
+  words=()
+  for ((i = 0; i < ${#s}; i++)); do
+    c=${s:i:1}
+    case $q$c in
+      "''" | '""') q='' ;;
+      "'"?) cur+=$c ;;
+      '"\') i=$((i + 1)) c=${s:i:1}; case $c in [\$\`\"\\]) cur+=$c ;; $'\n') ;; *) cur+="\\$c" ;; esac ;;
+      '"$' | '"`') return 1 ;;
+      '"'?) cur+=$c ;;
+      *)
+        case $c in
+          \' | \") q=$c have=1 ;;
+          \\) i=$((i + 1)); [ "${s:i:1}" = $'\n' ] || cur+=${s:i:1} have=1 ;;
+          ' ' | $'\t') [ "$have" -eq 0 ] || words+=("$cur"); cur='' have=0 ;;
+          [\;\&\|\<\>\(\)\`\$\*\?\[\{\}\~\!$'\n']) return 1 ;;
+          '#') [ "$have" -eq 1 ] || return 1; cur+=$c ;;
+          *) cur+=$c have=1 ;;
+        esac ;;
+    esac
+  done
+  [ -z "$q" ] || return 1
+  [ "$have" -eq 0 ] || words+=("$cur")
+}
+
+# Usage: value <i>; prints the value of the flag at words[i], from the same word after = or the next.
+value() { if [[ ${words[$1]} == --*=* ]]; then printf '%s' "${words[$1]#*=}"; else printf '%s' "${words[$1 + 1]:-}"; fi; }
+
+# Reads the call: sets repo, key, and either file (a body file) or at and prefix (the word holding an
+# inline body, and what precedes the body in it). Returns 1 for a call that posts no text.
+read_call() {
+  local i w kind=${words[1]:-} verb=${words[2]:-} selector='' field
+  repo='' key='' file='' at=-1 prefix=''
+  case $kind in
+    issue | pr)
+      case $kind/$verb in issue/comment | issue/create | issue/edit | pr/create | pr/edit | pr/comment) ;; *) return 1 ;; esac
+      for ((i = 3; i < ${#words[@]}; i++)); do
+        w=${words[i]}
+        case $w in
+          -b | --body) file='' at=$((i + 1)) prefix='' ;;
+          --body=*) file='' at=$i prefix=--body= ;;
+          -F | --body-file | --body-file=*) file=$(value "$i") at=-1 ;;
+          -R | --repo | --repo=*) repo=$(value "$i") ;;
+          -*) ;;
+          *) [ -n "$selector" ] || selector=$w ;;
+        esac
+        [[ $w == -* && $w != *=* && $flags_without_value != *" $w "* ]] && i=$((i + 1))
+      done
+      if [[ $verb == create ]]; then key=new-$kind
+      elif [[ $selector =~ $github_url ]]; then repo=${repo:-${BASH_REMATCH[2]}} key=${BASH_REMATCH[4]}
+      else key=${selector:-current}; fi ;;
+    api)
+      for ((i = 2; i < ${#words[@]}; i++)); do
+        w=${words[i]}
+        case $w in
+          -X | --method | --method=*) [ "$(value "$i" | tr '[:lower:]' '[:upper:]')" != GET ] || return 1 ;;
+          -f | --raw-field | -F | --field)
+            field=${words[i + 1]:-}
+            case $w/$field in
+              -F/body=@* | --field/body=@*) file=${field#body=@} at=-1 ;;
+              */body=*) file='' at=$((i + 1)) prefix=body= ;;
+            esac
+            i=$((i + 1))
+            continue ;;
+          -*) ;;
+          *) [[ $w =~ $comments_endpoint ]] && repo=${BASH_REMATCH[1]} key=${BASH_REMATCH[4]:-comment-${BASH_REMATCH[5]}} ;;
+        esac
+        [[ $w == -* && $w != *=* && $flags_without_value != *" $w "* ]] && i=$((i + 1))
+      done
+      [ -n "$key" ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  if [ -z "$file" ]; then
+    [ "$at" -ge 0 ] && [ "$at" -lt "${#words[@]}" ] || return 1
+  else
+    [ "$file" != - ] || return 1
+    [[ $file == /* ]] || file=$dir/$file
+  fi
+}
+
+# Usage: decide <decision> <reason> [<updated-command>]; prints the hook's decision.
+decide() {
+  jq -nc --arg d "$1" --arg r "$2" --arg c "${3:-}" --argjson input "$input" '{hookSpecificOutput:
+    ({hookEventName: "PreToolUse", permissionDecision: $d, permissionDecisionReason: $r}
+     + if $d == "allow" then {additionalContext: $r} else {} end
+     + if $c == "" then {} else {updatedInput: ($input.tool_input + {command: $c})} end)}'
+}
+
+split "${cmd%"${cmd##*[![:space:]]}"}" || exit 0
+[[ ${words[0]:-} == gh || ${words[0]:-} == */gh ]] || exit 0
+read_call || exit 0
+if [ -n "$file" ]; then
+  [ -r "$file" ] || exit 0
+  text=$(cat "$file")
+else
+  text=${words[at]#"$prefix"}
+fi
+repo=${repo#*/*/}
+if [[ ! $repo =~ $slug ]]; then
+  repo=$(cd "$dir" 2>/dev/null && gh repo view --json nameWithOwner 2>/dev/null | jq -r .nameWithOwner 2>/dev/null) || repo=''
+  [[ $repo =~ $slug ]] || repo=''
+fi
+
+state=$state_dir/stagecrew-outbound-${session//[^A-Za-z0-9_-]/_}.json
+counter="${repo,,}|$key"
+[ -s "$state" ] && jq -e 'type == "object"' "$state" >/dev/null 2>&1 || echo '{}' >"$state"
+rc=0
+findings=$("$check" "$repo" <<<"$text") || rc=$?
+# Usage: save <count>; records the attempts of this text's target, none when <count> is 0.
+save() {
+  jq --arg k "$counter" --argjson n "$1" 'if $n == 0 then del(.[$k]) else .[$k] = $n end' "$state" >"$state.new"
+  mv -f "$state.new" "$state"
+}
+[ "$rc" -ne 0 ] || { save 0; exit 0; }
+[ "$rc" -eq 1 ] || exit 0
+attempt=$(($(jq --arg k "$counter" '.[$k] // 0' "$state") + 1))
+
+if [ "$attempt" -lt "$redacted_attempt" ]; then
+  save "$attempt"
+  decide deny "$(jq -r --argjson n "$attempt" --argjson last "$((redacted_attempt - 1))" '
+    "stagecrew outbound check, attempt \($n) of \($last + 1): \([.findings[] | "line \(.line): \(.class)"] | join("; ")).
+Rewrite only these lines of the text and keep the rest as it is, then post it again."
+    + if $n == $last then " The next attempt with findings is redacted automatically: each flagged passage becomes [removed: <class>]." else "" end' \
+    <<<"$findings")"
+  exit 0
+fi
+
+redacted=$("$check" "$repo" --redact <<<"$text")
+save 0
+note="stagecrew outbound check, attempt $attempt: the text was posted redacted. ${redacted##*$'\n'}"
+if [ -n "$file" ]; then
+  printf '%s\n' "$redacted" >"$file"
+  decide allow "$note"
+else
+  words[at]=$prefix$redacted
+  updated=$(printf '%q ' "${words[@]}")
+  decide allow "$note" "${updated% }"
+fi

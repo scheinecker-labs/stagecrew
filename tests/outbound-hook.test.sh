@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Usage: tests/outbound-hook.test.sh
+# Feeds PreToolUse events to hooks/outbound-hook, with tests/stubs/gh first on PATH so that no call
+# reaches the network, and checks its decisions, the body files it rewrites and its attempt counts.
+# Exit: 0 all passed, 1 a case failed.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+hook=$root/hooks/outbound-hook
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export PATH="$root/tests/stubs:$PATH"
+export GH_STUB_DIR=$work/gh TMPDIR=$work/tmp
+mkdir -p "$GH_STUB_DIR" "$TMPDIR" "$work/cwd"
+failures=0
+repo=example/project
+home_path=$(printf '/%s/alice/notes' home)
+finding=$'first line\n'"see $home_path"
+redacted=$'first line\nsee [removed: private-path]notes\noutbound-check: 1 passages removed (private-path)'
+
+fail() { echo "not ok: $*"; failures=$((failures + 1)); }
+
+# Usage: hook <name> <command> [<session>]; runs the hook on a Bash event, leaving stdout in $out.
+hook() {
+  local rc=0
+  out=$(jq -n --arg c "$2" --arg d "$work/cwd" --arg s "${3:-s1}" \
+    '{session_id: $s, cwd: $d, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c}}' \
+    | "$hook" 2>"$work/stderr") || rc=$?
+  [ "$rc" -eq 0 ] || fail "$1: exit $rc; stderr: $(<"$work/stderr")"
+}
+
+decision() { jq -r '.hookSpecificOutput.permissionDecision // empty' <<<"$out" 2>/dev/null || echo "not JSON: $out"; }
+reason() { jq -r '.hookSpecificOutput.permissionDecisionReason // empty' <<<"$out" 2>/dev/null || true; }
+
+# Usage: denied <name> <attempt>; the last decision is a deny naming the line, the class and the attempt.
+denied() {
+  [ "$(decision)" = deny ] || fail "$1: decision is '$(decision)', want deny: $out"
+  [[ $(reason) == *"attempt $2 of 3"*"line 2: private-path"* ]] || fail "$1: reason: $(reason)"
+}
+
+# Usage: undecided <name>; the hook printed no decision.
+undecided() { [ -z "$out" ] || fail "$1: a decision: $out"; }
+
+body() { printf '%s\n' "$1" >"$work/cwd/body.md"; }
+post_file="gh issue comment 5 --repo $repo --body-file body.md"
+
+# AC: hooks/hooks.json registers both hooks on Bash.
+registered=$(jq -c '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command | capture("hooks/(?<h>[a-z-]+)").h]' \
+  "$root/hooks/hooks.json")
+[ "$registered" = '["merge-gate-hook","outbound-hook"]' ] || fail "hooks.json registers $registered"
+
+# AC: attempts 1 and 2 with a finding are denied with line and class; attempt 3 is allowed redacted.
+body "$finding"
+hook "attempt 1" "$post_file"
+denied "attempt 1" 1
+[[ $(reason) != *redacted* ]] || fail "attempt 1: announces the redaction: $(reason)"
+hook "attempt 2" "$post_file"
+denied "attempt 2" 2
+[[ $(reason) == *"next attempt with findings is redacted"* ]] || fail "attempt 2: no redaction announced: $(reason)"
+[ "$(<"$work/cwd/body.md")" = "$finding" ] || fail "attempt 2: the body file changed"
+hook "attempt 3" "$post_file"
+[ "$(decision)" = allow ] || fail "attempt 3: decision is '$(decision)', want allow: $out"
+[ "$(<"$work/cwd/body.md")" = "$redacted" ] || fail "attempt 3: body file holds
+$(<"$work/cwd/body.md")"
+[[ $(jq -r '.hookSpecificOutput.additionalContext' <<<"$out") == *"(private-path)"* ]] || fail "attempt 3: no note naming the class: $out"
+
+# AC: a clean text after a finding is allowed and resets the count.
+body "$finding"
+hook "finding before a clean text" "$post_file"
+denied "finding before a clean text" 1
+body "first line"
+hook "clean text" "$post_file"
+undecided "clean text"
+body "$finding"
+hook "finding after a clean text" "$post_file"
+denied "finding after a clean text" 1
+
+# Counts are kept per issue and per session.
+hook "another issue" "gh issue comment 6 --repo $repo --body-file body.md"
+denied "another issue" 1
+hook "another session" "$post_file" s2
+denied "another session" 1
+
+# AC: a command it cannot parse is allowed unchanged.
+for command in "$post_file && echo done" "gh issue comment 5 --body \"\$TEXT\"" "gh issue comment 5 --body-file -"; do
+  hook "unparsable: $command" "$command"
+  undecided "unparsable: $command"
+done
+[ "$(<"$work/cwd/body.md")" = "$finding" ] || fail "unparsable: the body file changed"
+
+# AC: a command that writes no text gets no decision.
+hook "gh pr view" "gh pr view 3 --repo $repo"
+undecided "gh pr view"
+hook "gh api read" "gh api repos/$repo/issues/5/comments"
+undecided "gh api read"
+
+# An inline body: denied twice, then the updated command posts the redacted text.
+inline="gh pr comment 7 -R $repo --body '$finding'"
+hook "inline attempt 1" "$inline"
+denied "inline attempt 1" 1
+hook "inline attempt 2" "$inline"
+hook "inline attempt 3" "$inline"
+[ "$(decision)" = allow ] || fail "inline attempt 3: decision is '$(decision)', want allow: $out"
+updated=$(jq -r '.hookSpecificOutput.updatedInput.command' <<<"$out")
+echo '{"labels": [], "comments": []}' >"$GH_STUB_DIR/issue.json"
+sed 's/^gh pr comment/gh issue comment/' <<<"$updated" | bash
+[ "$(jq -r '.comments[0].body' "$GH_STUB_DIR/issue.json")" = "$redacted" ] || fail "inline attempt 3: posted
+$(jq -r '.comments[0].body' "$GH_STUB_DIR/issue.json")"
+
+# The other text sources, each in a session of its own.
+sources=("gh api repos/$repo/issues/5/comments -f 'body=$finding'"
+  "gh api -X POST repos/$repo/issues/5/comments -F body=@body.md"
+  "gh issue create --repo $repo --title Example --body '$finding'")
+for i in "${!sources[@]}"; do
+  hook "${sources[i]}" "${sources[i]}" "source-$i"
+  denied "${sources[i]}" 1
+done
+
+[ "$failures" -eq 0 ] && echo "outbound-hook: all passed"
+exit $((failures > 0))

@@ -7,11 +7,14 @@
 #   marker. Every stage verdict that routes to revise is counted; a Critic item is a list line at the
 #   left margin under the critic_items heading, up to the next heading. Items compare without case or
 #   extra whitespace, and an item raised in two or more rounds recurs. A rethink comment already
-#   posted after the claim is not posted again. Prints {label, rounds, recurring, once, posted}.
+#   posted after the claim is not posted again. The comment's text is passed through
+#   scripts/outbound-check --redact first. Prints {label, rounds, recurring, once, posted,
+#   outbound_removed}.
 # Exit: 0 posted (or already posted) and labelled; 2 refused (no revise verdict to report), the
 #   reason on stderr; 3 unavailable (usage, gh or jq missing, a failed gh call), one line on stderr only.
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
+. "$here/outbound-redact"
 fields=$here/../skills/work-issue/config-fields.json
 claim_marker='## [claim]'
 stage_marker='## [stage:'
@@ -77,9 +80,12 @@ body=$(jq -r --arg heading "$heading" '
    "", "### Critic items raised once", (.once | entries("- \(.text) (\(in_rounds))"))] | join("\n")' <<<"$summary")
 
 if jq -e '.already | not' <<<"$summary" >/dev/null; then
+  outbound_redact "$slug" "$body"
+  body=$outbound_text${outbound_note:+$'\n\n'$outbound_note}
   gh issue comment "$issue" --repo "$slug" --body "$body" >/dev/null 2>&1 || unavailable "gh issue comment failed"
 fi
 add_label() { gh issue edit "$issue" --repo "$slug" --add-label "$label" >/dev/null 2>&1; }
 add_label || { gh label create "$label" --repo "$slug" --description "Revise cap reached; rethink before the next run" >/dev/null 2>&1 && add_label; } \
   || unavailable "could not set the label $label"
-jq -c '{"label": .label, rounds, recurring: [.recurring[].text], once: [.once[].text], posted: (.already | not)}' <<<"$summary"
+jq -c --argjson removed "$outbound_removed" '{"label": .label, rounds, recurring: [.recurring[].text], once: [.once[].text],
+  posted: (.already | not), outbound_removed: $removed}' <<<"$summary"
