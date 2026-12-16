@@ -131,7 +131,10 @@ called "merged: issue closed" "^issue close $issue --repo $repo\$"
 called "merged: remote branch deleted" "^api -X DELETE repos/$repo/git/refs/heads/$ref\$"
 expect "merged: branch note" '.notes | index("branch: deleted") != null' true
 grep -qF "## [claim:released] $agent" "$GH_STUB_DIR/issue.json" || fail "merged: the claim was not released"
-[ ! -e "$tmp/worktree.json" ] || fail "merged: worktree cleanup did not run"
+# AC: after merged the temporary directory is gone, removed after the claim release and the cleanup.
+[ ! -e "$tmp" ] || fail "merged: the temporary directory $tmp is still there"
+expect "merged: the last steps in order" '[.notes[] | select(endswith(": done") and (startswith("claim") or startswith("worktree") or startswith("temporary")))]' \
+  '["claim released: done","worktree cleanup: done","temporary directory removed: done"]'
 # AC: the cleanup after the merge names the head it merged.
 [ "$(cat "$GH_STUB_DIR/worktree-calls" 2>&1)" = "cleanup --merged $head" ] \
   || fail "merged: worktree call is not 'cleanup --merged $head': $(cat "$GH_STUB_DIR/worktree-calls" 2>&1)"
@@ -156,6 +159,8 @@ says "pending: names the check" "e2e (in_progress)"
 not_called "pending: no merge" "$merge_call"
 not_called "pending: no merge gate" "issues/$pr/timeline"
 commented pending failed
+# AC: after failed the temporary directory still exists, its run state with it.
+[ -f "$tmp/run.json" ] || fail "pending: the temporary directory $tmp was removed"
 
 fresh no-run-yet
 checks '[]'
@@ -304,6 +309,9 @@ close deploy-fails 3 "$work/deploy-fails.json"
 says "deploy fails" "merged, but failed after the merge: deploy_command"
 called "deploy fails: merged before" "$merge_call"
 grep -qF "## [claim:released] $agent" "$GH_STUB_DIR/issue.json" || fail "deploy fails: the claim was not released"
+# AC: a step after the merge failed, so the verdict is failed and the temporary directory stays.
+expect "deploy fails: verdict" .verdict '"failed"'
+[ -f "$tmp/run.json" ] || fail "deploy fails: the temporary directory $tmp was removed"
 
 fresh pr-closed
 jq '.state = "closed"' "$GH_STUB_DIR/api/repos/$repo/pulls/$pr.json" >"$work/pr.json"

@@ -42,8 +42,8 @@
     "judgment: Every new or changed script has tests under tests/"
   ],
   "test_layers": [
-    { "name": "unit", "command": "tests/run" },
-    { "name": "integration", "command": "bash tests/work-issue.test.sh" },
+    { "name": "unit", "command": "tests/run --unit" },
+    { "name": "integration", "command": "bash tests/integration/work-issue.test.sh" },
     { "name": "smoke", "command": "scripts/config-check ." }
   ]
 }

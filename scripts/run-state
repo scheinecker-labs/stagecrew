@@ -8,7 +8,8 @@
 #   the stage scripts/next-step names, and a verdict routed to revise starts the next round; a critic
 #   verdict sets deferred, the criteria the Closer checks once the pull request exists, to the
 #   non-blank lines of its --deferred-file (none without it); wait-start and wait-end bracket an
-#   owner wait. Each subcommand prints the new state.
+#   owner wait. record prints {issue, round, stage, verdict} of the entry it appended; the other
+#   subcommands print the new state.
 # Exit: 0 written; 2 refused (a run already exists, a stage next-step does not name, a verdict the
 #   stage lacks, deferred criteria from another stage, a wait already open or none open), the reason
 #   on stderr; 3 unavailable (usage, jq missing, no or unreadable state, config, detail or deferred
@@ -86,7 +87,8 @@ case $sub in
       --argjson deferred "$deferred" --arg critic "$critic_stage" '
       .history += [{stage: $st, verdict: $v, round, at: $now} + (if $detail == null then {} else {detail: $detail} end)]
       | if $st == $critic then .deferred = ($deferred // []) else . end
-      | if $route == "revise" then .round += 1 else . end'
+      | if $route == "revise" then .round += 1 else . end' >/dev/null
+    jq -c '{issue} + (.history | last | {round, stage, verdict})' "$run"
     ;;
   wait-start | wait-end)
     [ "$#" -eq 0 ] || unavailable "$usage"
