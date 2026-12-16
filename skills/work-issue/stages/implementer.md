@@ -51,7 +51,7 @@ Write the comment to a file and post it with
 - Each acceptance criterion with where your diff covers it.
 - The syntax check command and its result.
 - Last line: the output of
-  `{{plugin_dir}}/scripts/audit-line implementer --model {{model}} --effort {{effort}} --verdict <verdict>`.
+  `{{plugin_dir}}/scripts/audit-line implementer --model {{model}} --effort {{effort}} --verdict <verdict> --round {{round}}`.
 - Name files by their path in the repository. No local path, machine, user or host name.
 
 Return the verdict, the pushed commit and the comment text to the parent.

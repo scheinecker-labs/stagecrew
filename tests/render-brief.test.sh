@@ -61,6 +61,11 @@ for stage in validator implementer tester critic; do
   ! grep -q 'placeholders:' "$rendered" || fail "$stage: the placeholder line is rendered"
   grep -q "issue #$issue in example/project" "$rendered" || fail "$stage: issue and slug not filled"
 done
+# AC: the rendered Validator, Implementer and Critic briefs pass the run's round to scripts/audit-line.
+for stage in validator implementer critic; do
+  grep -qE "scripts/audit-line $stage --model [^ ]+ --effort [^ ]+ --verdict <verdict> --round 1\`" \
+    "$work/out/$stage-round-1.md" || fail "$stage: the audit-line call lacks --round 1: $(grep -n audit-line "$work/out/$stage-round-1.md")"
+done
 grep -q 'A loop never amends its own spec' "$root/skills/work-issue/stages/validator.md" \
   || fail "validator: does not state that a loop never amends its own spec"
 impl=$work/out/implementer-round-1.md
@@ -190,6 +195,8 @@ printf -- '\n---\n\nRound two items.\n{{not_a_placeholder}}\n' | cmp -s - "$work
   || fail "appended file not verbatim after ---: $(cat "$work/tail")"
 grep -q '^# Implementer: issue #5 in example/project, round 2$' "$work/out/implementer-round-2.md" \
   || fail "round 2: round not filled"
+grep -qF -- '--verdict <verdict> --round 2`' "$work/out/implementer-round-2.md" \
+  || fail "round 2: the audit-line call lacks --round 2: $(grep -n audit-line "$work/out/implementer-round-2.md")"
 
 jq 'del(.efforts)' "$root/stagecrew.json" >"$work/no-efforts.json"
 new_run no-efforts "$work/no-efforts.json"

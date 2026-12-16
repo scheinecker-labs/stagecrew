@@ -106,10 +106,11 @@ classes=$(sed -n 's/^#   <class> from this list: //p' "$tester")
 seen_classes=()
 
 # Usage: recurrence <name>; every FAIL or ERROR line of the last comment is followed by a recurrence
-# line with a class from the header of scripts/tester, and a PASS comment carries none.
+# line with a class from the header of scripts/tester, and a PASS comment carries none. The comment
+# ends with the audit line of the fixture's round, with the class of the first recurrence line, if any.
 recurrence() {
   local -a lines
-  local i class found=0
+  local i class found=0 first=''
   mapfile -t lines < <(comment)
   for ((i = 0; i < ${#lines[@]}; i++)); do
     [[ ${lines[i]} =~ ^(FAIL|ERROR)\  ]] || continue
@@ -117,6 +118,7 @@ recurrence() {
     class=${lines[i + 1]#recurrence: tester/}
     if [[ ${lines[i + 1]} == "recurrence: tester/$class" && " $classes " == *" $class "* ]]; then
       seen_classes+=("$class")
+      first=${first:-$class}
     else
       fail "$1: no recurrence line from the header list after: ${lines[i]}"
     fi
@@ -126,6 +128,8 @@ recurrence() {
   else
     [ "$found" -gt 0 ] || fail "$1: no FAIL or ERROR line in the comment: $(comment)"
   fi
+  [ "${lines[-1]}" = "$audit $(jq -r .verdict <<<"$out"), round: 1${first:+, class: $first}" ] \
+    || fail "$1: the audit line lacks the round or the class of the first finding: ${lines[-1]}"
 }
 
 fixture broken "$passing" "$failing"
@@ -134,7 +138,8 @@ expect "broken: verdict, commands and layers" '[.verdict, [.commands[].name], [.
 expect "broken: smoke on base and branch" '.layers[0] | [.base_exit, .branch_exit != 0]' '[0,true]'
 expect "broken: seconds" '[.commands[].seconds, .layers[].seconds | type]' '["number","number"]'
 [ "$(comment | head -1)" = "## [stage:tester] FAIL" ] || fail "broken: header: $(comment | head -1)"
-[ "$(comment | tail -1)" = "$audit FAIL" ] || fail "broken: last line is not the audit line: $(comment | tail -1)"
+# AC: a FAIL comment ends with the round and the class of its first finding.
+[ "$(comment | tail -1)" = "$audit FAIL, round: 1, class: command-fails" ] || fail "broken: last line is not the audit line: $(comment | tail -1)"
 [ "$(git -C "$work/broken/repo" worktree list | wc -l)" -eq 1 ] || fail "broken: throwaway worktree left behind"
 recurrence broken
 expect "broken: finding" .findings '[{"verdict":"FAIL","class":"command-fails","command":"smoke"}]'
@@ -149,7 +154,8 @@ comment | grep -qx 'Already failing on base, not a FAIL: smoke.' || fail "alread
 fixture clean "$passing" "$passing" ./check
 tester_on clean 0
 expect "clean: verdict and commands" '[.verdict, [.commands[].name]]' '["PASS",["syntax_check","linter"]]'
-[ "$(comment | tail -1)" = "$audit PASS" ] || fail "clean: last line is not the audit line: $(comment | tail -1)"
+# AC: a PASS comment ends with the round and no class.
+[ "$(comment | tail -1)" = "$audit PASS, round: 1" ] || fail "clean: last line is not the audit line: $(comment | tail -1)"
 ! comment | grep -q 'Already failing' || fail "clean: records a base failure: $(comment)"
 recurrence clean
 expect "no test change: revert check skipped" '[.revert_check.test_files, .revert_check.reverted, .layers[0].revert]' \
@@ -165,7 +171,7 @@ tester_on missing 2
 expect "missing command: verdict" .verdict '"ERROR"'
 [ "$(smoke)" = "[127,127]" ] || fail "missing command: smoke exits are $(smoke), want [127,127]"
 [ "$(comment | head -1)" = "## [stage:tester] ERROR" ] || fail "missing command: header: $(comment | head -1)"
-[ "$(comment | tail -1)" = "$audit ERROR" ] || fail "missing command: last line is not the audit line: $(comment | tail -1)"
+[ "$(comment | tail -1)" = "$audit ERROR, round: 1, class: not-found" ] || fail "missing command: last line is not the audit line: $(comment | tail -1)"
 recurrence missing
 
 fixture missing-on-branch "$passing" no-such-command-anywhere
@@ -234,7 +240,7 @@ comment | grep -qF 'tests/copy:[removed: private-path]value.test.sh named by no 
 ! comment | grep -qF "$nested" || fail "private path: posted unredacted: $(comment)"
 [ "$(comment | tail -2 | head -1)" = "outbound-check: 1 passages removed (private-path)" ] \
   || fail "private path: the outbound-check line is not above the audit line: $(comment)"
-[ "$(comment | tail -1)" = "$audit FAIL" ] || fail "private path: last line is not the audit line: $(comment | tail -1)"
+[ "$(comment | tail -1)" = "$audit FAIL, round: 1, class: tests-pass-without-change" ] || fail "private path: last line is not the audit line: $(comment | tail -1)"
 
 base_repo test-only "$run_tests"
 on_branch test-only
@@ -562,6 +568,10 @@ run "empty layer command" 3 "$tester" "$work/no-base/repo" --run "$work/no-base/
 jq 'del(.standards.test_layers)' "$work/no-base/config.json" >"$work/no-base/no-layers.json"
 run "no test_layers" 3 "$tester" "$work/no-base/repo" --run "$work/no-base/run.json" --config "$work/no-base/no-layers.json"
 [[ $err == *"no test_layers"* ]] || fail "no test_layers: stderr: $err"
+jq 'del(.round)' "$work/no-base/run.json" >"$work/no-base/no-round.json"
+run "no round" 3 "$tester" "$work/no-base/repo" --run "$work/no-base/no-round.json" --config "$work/no-base/config.json"
+[[ $err == *"no round in"* ]] || fail "no round: stderr: $err"
+[ "$(posts)" -eq 0 ] || fail "no round: posted"
 
 rm -f "$GH_STUB_DIR/issue.json"
 tester_on no-base 3

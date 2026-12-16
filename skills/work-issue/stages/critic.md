@@ -71,7 +71,7 @@ Write the comment to a file:
 - One line `head-sha: <40-hex sha>`, the head of `{{branch}}` you reviewed, from
   `git -C {{worktree}} rev-parse {{branch}}`. The merge gate takes your APPROVE for that head only.
 - Last line: the output of
-  `{{plugin_dir}}/scripts/audit-line critic --model {{model}} --effort {{effort}} --verdict <verdict>`.
+  `{{plugin_dir}}/scripts/audit-line critic --model {{model}} --effort {{effort}} --verdict <verdict> --round {{round}}`.
 - Name files by their path in the repository. No local path, machine, user or host name.
 
 Run `{{plugin_dir}}/scripts/critic-verdict <file>`. Post only on exit 0, with
