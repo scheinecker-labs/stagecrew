@@ -145,6 +145,8 @@ install the plugin:
 
 Then run `/init-agents` in the repository you want stagecrew to work on.
 
+To try unreleased work, install from the `dev` channel as [docs/RELEASING.md](docs/RELEASING.md) describes.
+
 ## Commands
 
 - `/init-agents`: inspect the repository, ask one question about its test layers, and write
