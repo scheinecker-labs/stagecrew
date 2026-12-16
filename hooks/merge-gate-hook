@@ -22,9 +22,9 @@ reading_commands=' cat tee git gh grep head tail wc sort jq '
 interpreters=' bash sh zsh dash ksh eval source . '
 shell_runners=' ssh su '
 text_runners=' python python3 node perl ruby '
-word_chars='[:alnum:]_.-'
-word_edge="[^$word_chars]"
-api_pr_merge="(repos/([a-z0-9_.-]+/[a-z0-9_.-]+)/)?pulls/([0-9]+)/merge($word_edge|\$)"
+word_edge='[^[:alnum:]_.-]'
+repo_name='[a-z0-9_.-]+/[a-z0-9_.-]+'
+api_pr_merge="(repos/($repo_name)/)?pulls/([0-9]+)/merge($word_edge|\$)"
 branch_merge="([^[:space:]\"'\`]*/merges)($word_edge|\$)"
 work='' ret=() ret_docs=() texts=()
 tmp_prefix=${TMPDIR:-/tmp}
@@ -109,9 +109,11 @@ decide() {
 }
 
 # An unquoted end word lets the shell expand substitutions in a skipped body, so those are scanned.
+# Only a heredoc (a doc with an end word) fed to a text runner is searched as text; a here-string
+# keeps the shell scan.
 finish_doc() {
   d_state[$1]=2
-  if [ "${d_found[$1]}" -eq 1 ] && [ -n "${d_runner[$1]}" ]; then texts+=("${d_runner[$1]}" "${d_body[$1]}")
+  if [ "${d_found[$1]}" -eq 1 ] && [ -n "${d_delim[$1]}" ] && [ -n "${d_runner[$1]}" ]; then texts+=("${d_runner[$1]}" "${d_body[$1]}")
   elif [ "${d_reads[$1]}${d_found[$1]}" != 11 ]; then scan_text "${d_body[$1]//[\"\'\\]/}"; return 0
   else up_docs+=("${d_body[$1]}"); fi
   [ "${d_quoted[$1]}" -eq 1 ] || { tokenize "${d_body[$1]}" h; later+=("${ret[@]}" "$sep"); }
@@ -281,7 +283,7 @@ api_merge() {
       graphql) graphql=1 ;;
       merges) deny "a branch merge has no PR to check: gh api $e" ;;
       merge)
-        [[ $a =~ ^(https?://[^/]+)?/?repos/([a-z0-9_.-]+/[a-z0-9_.-]+)/pulls/([1-9][0-9]*)/merge$ ]] \
+        [[ $a =~ ^(https?://[^/]+)?/?repos/($repo_name)/pulls/([1-9][0-9]*)/merge$ ]] \
           || deny "cannot tell which PR this merges: gh api $e"
         gate "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" ;;
     esac
@@ -329,7 +331,7 @@ gh_call() {
 
 # Usage: after_word <word>; drops $rest up to the end of the first <word> in it, fails without one.
 after_word() {
-  local t=${rest#*[!$word_chars]"$1"[!$word_chars]}
+  local t=${rest#*$word_edge"$1"$word_edge}
   [ "$t" != "$rest" ] && rest=" $t"
 }
 

@@ -615,6 +615,8 @@ CASES
 hook_cases 2 "cannot check what" <<'CASES'
 $x && echo "gh pr merge 6"
 ---
+c="import os; os.system('gh pr merge 6')"; python3 <<< "$c"
+---
 bash <<'EOF'
 $key_begin gh api repos/o/r/issues/1/comments
 EOF
