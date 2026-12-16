@@ -9,7 +9,7 @@ decides whether Claude Code offers an update, so it changes only in a release. T
 Add the `dev` branch as the marketplace and install from it:
 
 ```
-/plugin marketplace add scheinecker-labs/stagecrew@dev
+/plugin marketplace add scheinecker-labs/stagecrew#dev
 /plugin install stagecrew@stagecrew
 ```
 

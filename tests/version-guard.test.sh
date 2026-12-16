@@ -131,5 +131,10 @@ reset
 
 run "usage" 3 "$base_ref"
 
+# Criterion: the pull_request trigger lists the edited type, so a title change re-runs the guard.
+grep -A1 -x '  pull_request:' "$root/.github/workflows/ci.yml" |
+  grep -qx '    types: \[opened, synchronize, reopened, edited\]' ||
+  fail "ci.yml: pull_request trigger does not list types opened, synchronize, reopened, edited"
+
 [ "$failures" -eq 0 ] && echo "version-guard: all passed"
 exit $((failures > 0))
