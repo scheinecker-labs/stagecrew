@@ -1,6 +1,6 @@
 {
   "branch_pattern": "feature/<short>-<issue>",
-  "default_branch": "dev",
+  "default_branch": "main",
   "pr_base": "dev",
   "commit_format": "conventional",
   "syntax_check": "tests/lint",
