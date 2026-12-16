@@ -2,22 +2,29 @@
 # Usage: scripts/tester <repo-path> --run <run.json> --config <config.json>
 # Runs syntax_check, linter (when set) and then each of test_layers, in list order, of a
 #   scripts/config-check output on the branch checked out at <repo-path> and on pr_base
-#   (origin/<pr_base>, else <pr_base>) in a throwaway worktree, then the revert check; posts one
-#   "## [stage:tester] <verdict>" on the run's issue, its text passed through scripts/outbound-check
-#   --redact (the target from gh repo view in <repo-path>; unknown when that fails), ending with the
-#   scripts/audit-line line with --verdict <verdict>, and prints {verdict, commands: [{name,
-#   base_exit, branch_exit, seconds}], layers: [{name, base_exit, branch_exit, base_count,
-#   branch_count, seconds, revert: {ran, reason, exit}}], revert_check: {test_files, reverted,
-#   assigned: {<layer>: [paths]}, unassigned: [paths]}, findings: [{verdict, class, command}],
-#   outbound_removed}; seconds cover the base and the branch run; a layer finding names the layer.
+#   (origin/<pr_base>, else <pr_base>) in a throwaway worktree, then the revert check, then the
+#   machine criteria; posts one "## [stage:tester] <verdict>" on the run's issue, its text passed
+#   through scripts/outbound-check --redact (the target from gh repo view in <repo-path>; unknown
+#   when that fails), ending with the scripts/audit-line line with --verdict <verdict>, and prints
+#   {verdict, commands: [{name, base_exit, branch_exit, seconds}], layers: [{name, base_exit,
+#   branch_exit, base_count, branch_count, seconds, revert: {ran, reason, exit}}], revert_check:
+#   {test_files, reverted, assigned: {<layer>: [paths]}, unassigned: [paths]}, criteria: [{line, ok,
+#   exit}], criteria_skipped, findings: [{verdict, class, command}], outbound_removed}; seconds cover
+#   the base and the branch run; a layer finding names the layer, a criterion finding its line.
 # Count: the tests a layer run executed, from its stdout and stderr, by the first of count_rules
 #   with a matching line: "sum" adds the numbers before "passed" and "failed" on the last matching
 #   line, "lines" counts the matching lines. No match: null, reported as unknown, not a FAIL.
-# ERROR: a branch run was not found or not executable (126, 127) or hit the timeout,
-#   STAGECREW_TESTER_TIMEOUT_S seconds per run, a run killed after the grace period included.
+# Machine criteria: the issue's body, author and last editor come from one gh api graphql call, the
+#   role of each login from gh api repos/<slug>/collaborators/<login>/permission. When all have one
+#   of permitted_roles, each machine: criterion (by scripts/spec-check) runs once in <repo-path>, a
+#   run as a layer run: "exit <n>" is met by that exit, "prints" by the trimmed stdout and stderr
+#   equal to the text, "contains" by the text in them. Otherwise none runs, criteria_skipped names
+#   the reason (else null) and the comment says so.
+# ERROR: a branch run or a criterion run was not found or not executable (126, 127) or hit the
+#   timeout, STAGECREW_TESTER_TIMEOUT_S seconds per run, a run killed after the grace period included.
 #   FAIL: a command or layer passes on base and fails on the branch; a layer's branch count is below
-#   its known base count; the revert check fails. PASS otherwise; a run already failing on base is
-#   recorded. ERROR outranks FAIL.
+#   its known base count; the revert check fails; a criterion run misses its expectation. PASS
+#   otherwise; a run already failing on base is recorded. ERROR outranks FAIL.
 # Revert check: of the files the branch changes since its merge base, a test file lies under a tests/
 #   or test/ directory or is named *.test.*, *_test.* or test_*.*. A test file is assigned to each
 #   layer whose command has a word, less a leading ./ and a trailing /, equal to its path or a
@@ -27,10 +34,10 @@
 #   the reason: wholly when the branch changes no test file or no other file; for a layer that fails
 #   on the branch or whose revert run ends in a timeout or is not found or not executable.
 # Recurrence: each FAIL or ERROR line of the comment is followed by "recurrence: tester/<class>",
-#   <class> from this list: command-fails tests-removed tests-pass-without-change timeout not-executable not-found
+#   <class> from this list: command-fails tests-removed tests-pass-without-change timeout not-executable not-found criterion-fails
 # Exit: 0 PASS; 1 FAIL; 2 ERROR; 3 unavailable (usage, a tool missing, an unreadable input, no
-#   pr_base or merge base, an empty syntax_check or layer command, the comment not posted), one line
-#   on stderr only.
+#   pr_base or merge base, an empty syntax_check or layer command, scripts/spec-check unavailable,
+#   the comment not posted), one line on stderr only.
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 stage=tester
@@ -71,6 +78,13 @@ fails_class=command-fails
 removed_class=tests-removed
 vacuous_class=tests-pass-without-change
 unassigned_name=unassigned
+criterion_class=criterion-fails
+permitted_roles='["write","maintain","admin"]'
+login_pattern='^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$'
+untrusted_note='machine criteria not run: issue text not from a collaborator'
+issue_query='query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) { body author { login } editor { login } } } }'
+machine_line='^- \[[ x]\] machine:[[:space:]]*`([^`]+)`[[:space:]]*→[[:space:]]*(exit ([0-9]+)|(prints|contains) `([^`]+)`)[[:space:]]*$'
 invocation_classes="{\"$timeout_exit\": \"timeout\", \"$not_executable_exit\": \"not-executable\", \"$not_found_exit\": \"not-found\"}"
 # In order: this repository's tests/run, jest and vitest, pytest, go test -v, TAP.
 count_rules='[{"line": "^tests: [0-9]+ passed, [0-9]+ failed$", "count": "sum"},
@@ -176,9 +190,48 @@ done
 revert_check=$(jq -c --argjson reverted "$reverted" '$ARGS.positional as $t
   | {test_files: $t, reverted: $reverted, assigned, unassigned}' --args "${test_files[@]+"${test_files[@]}"}" <<<"$assignment")
 
+# Usage: read_issue; writes the issue body to $work/body.md, or sets skipped to the reason it is not trusted.
+read_issue() {
+  local facts who login role
+  facts=$(cd "$repo" && gh api -f query="$issue_query" -F owner='{owner}' -F name='{repo}' -F number="$issue" graphql 2>/dev/null \
+    | jq -ce '.data.repository.issue | select((.body | type) == "string" and (.author.login | type) == "string")
+      | {body, logins: [["author", .author.login], (.editor.login // empty | ["last editor", .])]}' 2>/dev/null) \
+    || { skipped="the body and the author of issue $issue cannot be read"; return 0; }
+  while IFS=$'\t' read -r who login; do
+    [[ $login =~ $login_pattern ]] || { skipped="the $who is not a login: '$login'"; return 0; }
+    role=$(cd "$repo" && gh api "repos/{owner}/{repo}/collaborators/$login/permission" 2>/dev/null \
+      | jq -er '.role_name | strings' 2>/dev/null) || { skipped="the role of the $who $login cannot be read"; return 0; }
+    jq -ne --arg r "$role" --argjson ok "$permitted_roles" 'any($ok[]; . == $r)' >/dev/null \
+      || { skipped="the $who $login has the role $role"; return 0; }
+  done < <(jq -r '.logins[] | @tsv' <<<"$facts")
+  jq -j .body <<<"$facts" >"$work/body.md"
+}
+
+skipped='' criteria='[]'
+read_issue
+if [ -z "$skipped" ]; then
+  parsed=$("$here/spec-check" "$repo" --body-file "$work/body.md" 2>/dev/null) || [ "$?" -eq 2 ] \
+    || unavailable "scripts/spec-check cannot read the body of issue $issue"
+  mapfile -t body_lines <"$work/body.md"
+  for n in $(jq -r '.criteria[] | select(.kind == "machine") | .line' <<<"$parsed"); do
+    [[ ${body_lines[n - 1]%$'\r'} =~ $machine_line ]] || continue
+    criterion_args=(--arg command "${BASH_REMATCH[1]}" --arg expectation "${BASH_REMATCH[2]}" --arg want "${BASH_REMATCH[3]}"
+      --arg test "${BASH_REMATCH[4]}" --arg text "${BASH_REMATCH[5]}")
+    read -r criterion_exit _ < <(run_in "$repo" "${BASH_REMATCH[1]}" "$work/criterion.log")
+    criteria=$(jq -c "${criterion_args[@]}" --argjson line "$n" --argjson exit "$criterion_exit" \
+      --rawfile out "$work/criterion.log" --argjson invocation "$invocation_classes" '
+      (if $invocation[$exit | tostring] then false
+       elif $test == "prints" then ($out | gsub("\\A\\s+|\\s+\\z"; "")) == $text
+       elif $test == "contains" then $out | contains($text)
+       else $exit == ($want | tonumber) end) as $ok
+      | . + [{line: $line, command: $command, expectation: $expectation, ok: $ok, exit: $exit}]' <<<"$criteria")
+  done
+fi
+
 result=$(jq -nc --argjson commands "$results" --argjson layers "$layer_results" --argjson rc "$revert_check" \
   --argjson invocation "$invocation_classes" --arg fails "$fails_class" --arg removed "$removed_class" \
-  --arg vacuous "$vacuous_class" --arg unassigned "$unassigned_name" '
+  --arg vacuous "$vacuous_class" --arg unassigned "$unassigned_name" --argjson criteria "$criteria" \
+  --arg skipped "$skipped" --arg criterion_fails "$criterion_class" '
   ($layers | map(select(.revert.ran))) as $reran
   | [(($commands + $layers)[] | $invocation[.branch_exit | tostring] as $class
       | if $class then {verdict: "ERROR", class: $class, command: .name}
@@ -187,19 +240,26 @@ result=$(jq -nc --argjson commands "$results" --argjson layers "$layer_results" 
       | {verdict: "FAIL", class: $removed, command: .name}),
      ($reran[] | .name as $n | select(.revert.exit == 0 and ($rc.assigned | has($n))) | {verdict: "FAIL", class: $vacuous, command: $n}),
      (if $rc.unassigned != [] and $reran != [] and all($reran[]; .revert.exit == 0)
-      then {verdict: "FAIL", class: $vacuous, command: $unassigned} else empty end)] as $findings
+      then {verdict: "FAIL", class: $vacuous, command: $unassigned} else empty end),
+     ($criteria[] | $invocation[.exit | tostring] as $class
+      | if $class then {verdict: "ERROR", class: $class, line}
+        elif .ok | not then {verdict: "FAIL", class: $criterion_fails, line} else empty end)] as $findings
   | {verdict: (if any($findings[]; .verdict == "ERROR") then "ERROR" elif $findings != [] then "FAIL" else "PASS" end),
-     commands: $commands, layers: $layers, revert_check: $rc, findings: $findings}')
+     commands: $commands, layers: $layers, revert_check: $rc, criteria: $criteria,
+     criteria_skipped: (if $skipped == "" then null else $skipped end), findings: $findings}')
 verdict=$(jq -r .verdict <<<"$result")
 audit=$("$here/audit-line" "$stage" --model script --effort script --verdict "$verdict" 2>&1) || unavailable "$audit"
 body=$(jq -r --arg header "## [stage:$stage] $verdict" --arg base "$base_name" --arg bsha "$base_sha" \
   --arg hsha "$branch_sha" --argjson timeout "$timeout_s" --arg vacuous "$vacuous_class" \
   --arg removed "$removed_class" --arg unassigned "$unassigned_name" --arg whole "$whole_reason" \
-  --argjson to "$timeout_exit" --argjson nx "$not_executable_exit" --argjson nf "$not_found_exit" '
+  --argjson to "$timeout_exit" --argjson nx "$not_executable_exit" --argjson nf "$not_found_exit" \
+  --arg untrusted "$untrusted_note" --arg criterion_fails "$criterion_class" '
+  def cell: gsub("\\|"; "\\|");
   def side($e): if $e == 0 then "pass" elif $e == $to then "timeout after \($timeout) s"
     elif $e == $nx then "not executable" elif $e == $nf then "not found" else "exit \($e)" end;
   ([(.commands + .layers)[] | select(.base_exit != 0) | .name]) as $already | .revert_check as $r
   | ((.commands + .layers) | map({key: .name, value: .}) | from_entries) as $by_name
+  | (.criteria | map({key: (.line | tostring), value: .}) | from_entries) as $by_line
   | [$header, "", "Base: `\($base)` at \($bsha); branch at \($hsha).", "",
      "| command | base | branch | seconds |", "|---|---|---|---|",
      (.commands[] | "| `\(.name)` | \(side(.base_exit)) | \(side(.branch_exit)) | \(.seconds) |"), "",
@@ -208,7 +268,14 @@ body=$(jq -r --arg header "## [stage:$stage] $verdict" --arg base "$base_name" -
      (if $already == [] then empty else "Already failing on base, not a FAIL: \($already | join(", ")).", "" end),
      (if $whole != "" then "Revert check: skipped, \($whole)."
       else "Revert check: \($r.reverted | length) changed file(s) reverted, \($r.test_files | length) test file(s) kept, \($r.unassigned | length) unassigned." end), "",
-     (.findings[] | (if .class == $vacuous and .command == $unassigned then "\(.verdict) `\(.command)`: \($r.unassigned | join(", ")) named by no layer; every layer run passes with the changes other than tests reverted."
+     (if .criteria_skipped then "\($untrusted): \(.criteria_skipped).", ""
+      elif .criteria != [] then "| criterion line | command | expectation | result |", "|---|---|---|---|",
+        (.criteria[] | "| \(.line) | `\(.command | cell)` | \(.expectation | cell) | \(if .ok then "met" else "not met" end) |"), ""
+      else empty end),
+     (.findings[] | (if .line then $by_line[.line | tostring] as $c
+          | "\(.verdict) machine criterion on line \(.line): `\($c.command)` → \($c.expectation): \(if .class == $criterion_fails
+            then "not met, exit \($c.exit)" else side($c.exit) end)."
+        elif .class == $vacuous and .command == $unassigned then "\(.verdict) `\(.command)`: \($r.unassigned | join(", ")) named by no layer; every layer run passes with the changes other than tests reverted."
         elif .class == $vacuous then "\(.verdict) `\(.command)`: passes with the changes other than tests reverted."
         elif .class == $removed then $by_name[.command] as $c
           | "\(.verdict) `\(.command)`: \($c.base_count) tests on base, \($c.branch_count) on the branch (\($c.branch_count - $c.base_count))."
@@ -218,5 +285,5 @@ target=$(cd "$repo" && gh repo view --json nameWithOwner 2>/dev/null | jq -r .na
 outbound_redact "$target" "$body" "$repo"
 body=$outbound_text$'\n\n'${outbound_note:+$outbound_note$'\n'}$audit
 (cd "$repo" && gh issue comment "$issue" --body "$body" >/dev/null 2>&1) || unavailable "comment not posted on issue $issue"
-jq -c --argjson n "$outbound_removed" '. + {outbound_removed: $n}' <<<"$result"
+jq -c --argjson n "$outbound_removed" '. + {outbound_removed: $n} | .criteria |= map({line, ok, exit})' <<<"$result"
 case $verdict in PASS) exit 0 ;; FAIL) exit 1 ;; *) exit 2 ;; esac

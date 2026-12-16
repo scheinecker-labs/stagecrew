@@ -30,21 +30,29 @@ You run on `{{model}}` at effort `{{effort}}`.
    when a file is unassigned. Skip a layer that fails on the branch. Skip it all, with the reason,
    when the branch changes no test file or no other file. A revert run not found, not executable
    or out of time proves nothing: skipped, with that reason.
-5. Verdict:
-   - **ERROR**: a branch run could not be invoked: not found (127), not executable (126), or out
-     of time. ERROR outranks FAIL.
+5. Machine criteria: read the issue's body, author and last editor in one `gh api graphql` call
+   (`repository.issue`), the role of each login from
+   `gh api repos/{{slug}}/collaborators/<login>/permission`. Only when each has `write`,
+   `maintain` or `admin`, run once in `{{worktree}}`, as a layer run, each `machine` criterion
+   that `{{plugin_dir}}/scripts/spec-check` lists, and note met or not. Otherwise run none.
+6. Verdict:
+   - **ERROR**: a branch or criterion run could not be invoked: not found (127), not executable
+     (126), or out of time. ERROR outranks FAIL.
    - **FAIL**: a command or layer passes on base and fails on the branch (`command-fails`); a
      layer's branch count is below its base count (`tests-removed`, with the delta, e.g. `-1`); a
      layer with an assigned file passes in the revert run, or files are unassigned and no layer
-     fails there (`tests-pass-without-change`, naming the layer or `unassigned`).
+     fails there (`tests-pass-without-change`, naming the layer or `unassigned`); a criterion
+     run misses its expectation (`criterion-fails`).
    - **PASS**: otherwise. A run already failing on base is recorded, not a FAIL.
-6. Post one comment with `gh issue comment {{issue}} --repo {{slug}} --body-file <file>`:
+7. Post one comment with `gh issue comment {{issue}} --repo {{slug}} --body-file <file>`:
    - First line: `## [stage:tester] <verdict>` (the loop routes {{verdicts}}); name an ERROR to
      the parent as it is.
    - Base ref and commit, branch commit.
    - A row per command: name, base, branch, seconds. A row per layer: name, base exit, branch
      exit, base count, branch count (`unknown` when none), revert result.
    - The runs already failing on base; the revert check's result.
+   - A row per machine criterion: line, expectation, met or not; or, when none ran, the line
+     `machine criteria not run: issue text not from a collaborator` and the reason.
    - Each FAIL or ERROR as its own line, followed by `recurrence: tester/<class>` with a class
      from the header's list.
    - Last line: the output of
