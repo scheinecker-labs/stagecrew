@@ -74,7 +74,14 @@ run() {
 git init --quiet --bare "$work/origin.git"
 git clone --quiet "$work/origin.git" "$work/seed" 2>/dev/null
 git -C "$work/seed" switch --quiet -c dev
-jq 'del(.test_layers) | .pr_base = "dev" | .syntax_check = "true" | .smoke_test = "true"' "$root/stagecrew.json" >"$work/seed/stagecrew.json"
+# The seed's rules: one with a check the seed can run, one with check "none"; the Tester runs the
+# first on both refs and lists the second, and the Implementer brief names both.
+held_rule='The entry stays runnable' held_check=true
+judged_rule='Names say what a thing is' judged_reason='no tool can tell'
+jq --arg hr "$held_rule" --arg hc "$held_check" --arg jr "$judged_rule" --arg jw "$judged_reason" \
+  'del(.test_layers) | .pr_base = "dev" | .syntax_check = "true" | .smoke_test = "true"
+   | .rules = [{rule: $hr, check: $hc}, {rule: $jr, check: "none", reason: $jw}]' \
+  "$root/stagecrew.json" >"$work/seed/stagecrew.json"
 git -C "$work/seed" add stagecrew.json
 git -C "$work/seed" commit --quiet -m "initial"
 git -C "$work/seed" push --quiet origin dev
@@ -352,6 +359,15 @@ expect_actions "dispatch validator" "dispatch implementer" "script tester" "disp
 claimed_and_removed
 calls | grep -q '^pr create' || fail "happy: no PR was opened: $(calls)"
 jq -e '.verdict == "PASS"' "$tmp/tester.json" >/dev/null || fail "happy: tester: $(cat "$tmp/tester.json" "$tmp/tester.err")"
+jq -e --arg r "$held_rule" '[.rules[] | {rule, base_exit, branch_exit}] == [{rule: $r, base_exit: 0, branch_exit: 0}]' \
+  "$tmp/tester.json" >/dev/null || fail "happy: tester rules: $(jq -c .rules "$tmp/tester.json")"
+for line in "| $held_rule | pass | pass | held |" "not checked by script: $judged_rule ($judged_reason)"; do
+  jq -e --arg l "$line" 'any(.comments[].body; startswith("## [stage:tester]") and any(split("\n")[]; . == $l))' \
+    "$GH_STUB_DIR/issue.json" >/dev/null || fail "happy: the tester comment lacks the line: $line"
+done
+for rule in "$held_rule" "$judged_rule"; do
+  grep -qF -- "$rule" "${briefs[1]}" || fail "happy: the implementer brief lacks the rule: $rule"
+done
 [ "${#queue[@]}" -eq 0 ] || fail "happy: stubbed verdicts left over: ${queue[*]}"
 jq -e 'has("findings") and has("ratio") and has("skipped")' "$tmp/smells.md" >/dev/null \
   || fail "happy: diff-smells printed no report: $(cat "$tmp/smells.md" "$tmp/smells.err")"

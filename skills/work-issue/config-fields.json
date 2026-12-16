@@ -46,6 +46,7 @@
     { "name": "ci_poll_cap_min", "mandatory": false, "type": "positive_integer", "default": 30 },
     { "name": "max_file_lines", "mandatory": false, "type": "positive_integer", "default": null },
     { "name": "co_authors", "mandatory": false, "type": "string_list", "default": [] },
-    { "name": "test_layers", "mandatory": false, "type": "layer_list", "default": null }
+    { "name": "test_layers", "mandatory": false, "type": "layer_list", "default": null },
+    { "name": "rules", "mandatory": false, "type": "rule_list", "default": [] }
   ]
 }

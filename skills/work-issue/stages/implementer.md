@@ -1,4 +1,4 @@
-<!-- placeholders: issue round slug branch worktree pr_base verdicts plugin_dir model effort commit_format syntax_check hard_gates markers.implementer_summary -->
+<!-- placeholders: issue round slug branch worktree pr_base verdicts plugin_dir model effort commit_format syntax_check hard_gates rules markers.implementer_summary -->
 # Implementer: issue #{{issue}} in {{slug}}, round {{round}}
 
 You implement the spec of issue #{{issue}} on the run's branch and push it. You open no pull
@@ -25,7 +25,9 @@ out `{{pr_base}}`, do not create another branch, and do not work in any other ch
    integration test), and the test names its criterion. Unit tests for dense logic only. No
    interface or wrapper introduced only for testability.
 4. Honour every hard gate: `{{hard_gates}}`.
-5. Run `{{syntax_check}}` in the worktree. If it fails, fix it before you commit.
+5. Keep every rule; each names the command that checks it, or `"check": "none"` with the reason
+   no tool can: `{{rules}}`. Run each check in the worktree before you commit.
+6. Run `{{syntax_check}}` in the worktree. If it fails, fix it before you commit.
 
 ## Commit and push
 

@@ -3,7 +3,10 @@
 # Prints {standards, stages, missing, invalid} for <repo-path>/stagecrew.json. A layer_list is a
 #   non-empty list of {name, command}: name matches layer_name and is unique, command is a non-empty
 #   string; each violation is its own invalid entry. standards.test_layers is never null: without
-#   the field it is one layer named default_layer running smoke_test. Each of command_fields is a
+#   the field it is one layer named default_layer running smoke_test. A rule_list is a list of
+#   {rule, check}, or {rule, check: no_check, reason}, each text non-empty and no other key; each
+#   violation is its own invalid entry naming the entry's index, counted from 0.
+#   standards.rules_unchecked counts the rules with check no_check. Each of command_fields is a
 #   non-empty string. A retired_field still present is invalid: a loop commits and merges as the
 #   person running it.
 # Exit: 0 complete; 2 STOP, every missing and every invalid field listed; 3 unavailable (usage, no
@@ -13,6 +16,8 @@ config_name=stagecrew.json
 layer_name='^[a-z][a-z0-9_-]*$'
 default_layer=smoke
 command_fields='syntax_check smoke_test'
+no_check=none
+rule_shape='{rule, check} or {rule, check: "none", reason}'
 retired_field=commit_identity
 retired_problem='remove the field: the identity comes from the person running the loop'
 unavailable() { echo "config-check: unavailable: $1" >&2; exit 3; }
@@ -34,7 +39,8 @@ fi
 
 result=$(jq -n --argjson docs "$documents" --arg parse_error "$parse_error" --arg file "$config_name" \
   --slurpfile schema "$fields" --arg layer_name "$layer_name" --arg default_layer "$default_layer" \
-  --arg command_fields "$command_fields" --arg retired "$retired_field" --arg retired_problem "$retired_problem" '
+  --arg command_fields "$command_fields" --arg retired "$retired_field" --arg retired_problem "$retired_problem" \
+  --arg no_check "$no_check" --arg rule_shape "$rule_shape" '
   $schema[0] as $s
   | ($command_fields | split(" ")) as $commands
   | ($docs[0] | if type == "object" then . else {} end) as $cfg
@@ -55,7 +61,20 @@ result=$(jq -n --argjson docs "$documents" --arg parse_error "$parse_error" --ar
                         else "layer \(.name | tojson): command is not a non-empty string" end) end]
         + [map(objects | .name | strings) | group_by(.)[] | select(length > 1) | "duplicate name \(.[0] | tojson)"]
       end;
-    def problems($t): if $t == "layer_list" then layer_problems elif conforms($t) then [] else ["expected " + expected($t)] end;
+    def rule_problems:
+      if type != "array" then ["expected a list of \($rule_shape)"]
+      else [to_entries[] | .key as $i | .value
+        | if type != "object" then "entry \($i): expected \($rule_shape)"
+          else ((keys - ["rule", "check", "reason"])[] | "entry \($i): unexpected key \(tojson)"),
+               (if (.rule | type) == "string" and .rule != "" then empty else "entry \($i): rule is not a non-empty text" end),
+               (if (.check | type) != "string" or .check == "" then "entry \($i): check is not a non-empty command"
+                elif .check == $no_check then
+                  (if (.reason | type) == "string" and .reason != "" then empty
+                   else "entry \($i): check \($no_check | tojson) needs a non-empty reason" end)
+                elif has("reason") then "entry \($i): a reason goes only with check \($no_check | tojson)"
+                else empty end) end]
+      end;
+    def problems($t): if $t == "layer_list" then layer_problems elif $t == "rule_list" then rule_problems elif conforms($t) then [] else ["expected " + expected($t)] end;
     def command_problems($name): if . == "" and any($commands[]; . == $name) then ["expected a non-empty command"] else [] end;
     [ $s.fields[] | . as $f | {f: $f, v: (try ($cfg | getpath($f.name | split("."))) catch null)} ] as $entries
   | (if $parse_error != "" then [] else [ $entries[] | select(.f.mandatory and .v == null) | .f.name ] end) as $missing
@@ -65,7 +84,8 @@ result=$(jq -n --argjson docs "$documents" --arg parse_error "$parse_error" --ar
   | if ($missing + $invalid | length) > 0 then {standards: null, stages: null, missing: $missing, invalid: $invalid}
     else
       (reduce $entries[] as $e ({}; setpath($e.f.name | split("."); $e.v // $e.f.default))
-       | .test_layers //= [{name: $default_layer, command: .smoke_test}]) as $std
+       | .test_layers //= [{name: $default_layer, command: .smoke_test}]
+       | .rules_unchecked = ([.rules[] | select(.check == $no_check)] | length)) as $std
       | {standards: $std,
          stages: ([ $s.stages[] | {key: ., value: {model: $std.models[.], effort: $std.efforts[.]}} ] | from_entries),
          missing: [], invalid: []}
