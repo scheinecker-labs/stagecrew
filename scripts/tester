@@ -3,11 +3,12 @@
 # Runs syntax_check, linter (when set) and then each of test_layers, in list order, of a
 #   scripts/config-check output on the branch checked out at <repo-path> and on pr_base
 #   (origin/<pr_base>, else <pr_base>) in a throwaway worktree, then the revert check; posts one
-#   "## [stage:tester] <verdict>" on the run's issue, ending with the scripts/audit-line line, and
-#   prints {verdict, commands: [{name, base_exit, branch_exit, seconds}], layers: [{name, base_exit,
-#   branch_exit, base_count, branch_count, seconds, revert: {ran, reason, exit}}], revert_check:
-#   {test_files, reverted, assigned: {<layer>: [paths]}, unassigned: [paths]}, findings: [{verdict,
-#   class, command}]}; seconds cover the base and the branch run; a layer finding names the layer.
+#   "## [stage:tester] <verdict>" on the run's issue, ending with the scripts/audit-line line
+#   with --verdict <verdict>, and prints {verdict, commands: [{name, base_exit, branch_exit,
+#   seconds}], layers: [{name, base_exit, branch_exit, base_count, branch_count, seconds, revert:
+#   {ran, reason, exit}}], revert_check: {test_files, reverted, assigned: {<layer>: [paths]},
+#   unassigned: [paths]}, findings: [{verdict, class, command}]}; seconds cover the base and the
+#   branch run; a layer finding names the layer.
 # Count: the tests a layer run executed, from its stdout and stderr, by the first of count_rules
 #   with a matching line: "sum" adds the numbers before "passed" and "failed" on the last matching
 #   line, "lines" counts the matching lines. No match: null, reported as unknown, not a FAIL.
@@ -188,7 +189,7 @@ result=$(jq -nc --argjson commands "$results" --argjson layers "$layer_results" 
   | {verdict: (if any($findings[]; .verdict == "ERROR") then "ERROR" elif $findings != [] then "FAIL" else "PASS" end),
      commands: $commands, layers: $layers, revert_check: $rc, findings: $findings}')
 verdict=$(jq -r .verdict <<<"$result")
-audit=$("$here/audit-line" "$stage" --model script --effort script 2>&1) || unavailable "$audit"
+audit=$("$here/audit-line" "$stage" --model script --effort script --verdict "$verdict" 2>&1) || unavailable "$audit"
 body=$(jq -r --arg header "## [stage:$stage] $verdict" --arg base "$base_name" --arg bsha "$base_sha" \
   --arg hsha "$branch_sha" --arg audit "$audit" --argjson timeout "$timeout_s" --arg vacuous "$vacuous_class" \
   --arg removed "$removed_class" --arg unassigned "$unassigned_name" --arg whole "$whole_reason" \
