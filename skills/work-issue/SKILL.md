@@ -77,6 +77,7 @@ Ask `scripts/next-step "$STAGECREW_TMP_DIR/run.json"` and act on its `action`.
 ### Stopping a stage
 
 Only a safety or permission refusal stops a stage: a hook or gate that denies or asks, the merge gate, a permission denial.
+A deny whose reason starts `stagecrew outbound check` is not a refusal: rewrite only the lines it names, keep the rest, and post again. The run does not stop.
 A harness usage hint is not a refusal: follow it, and the stage continues.
 
 When the loop waits for the owner (an answer, a permission, the approval label), run

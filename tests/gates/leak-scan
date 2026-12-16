@@ -3,25 +3,20 @@
 # Scans every tracked file for five classes: credential (tokens, access keys, private keys, bearer
 # values), private-host (private IPv4 ranges, internal host suffixes), private-path (home
 # directories), email (noreply addresses pass) and foreign-reference (the project name Mem Palace,
-# written as one word or hyphenated).
+# written as one word or hyphenated). The patterns of the first four are those of
+# scripts/outbound-check --patterns.
 # Prints <file>:<line>: <class> per finding, never the matched text.
-# Exit: 0 clean, 1 findings, 2 usage.
+# Exit: 0 clean, 1 findings, 2 usage or the shared patterns unreadable.
 set -euo pipefail
 usage() { echo "usage: leak-scan [<repo-dir>]" >&2; exit 2; }
 [ "$#" -le 1 ] || usage
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cd "${1:-.}" 2>/dev/null || usage
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || usage
+patterns=$("$here/../../scripts/outbound-check" --patterns 2>/dev/null) \
+  || { echo "leak-scan: cannot read the patterns of scripts/outbound-check" >&2; exit 2; }
+pattern() { jq -r --arg c "$1" '.[$c]' <<<"$patterns"; }
 
-# Names are spelled through character classes so this file never matches what it looks for.
-octet='(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
-last_two="\.$octet\.$octet"
-credential='gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|(AKIA|ASIA)[A-Z0-9]{16}|-----BEGIN[A-Z ]*PRIVATE KEY-----|[Bb]earer +[A-Za-z0-9._~+/=-]{20,}'
-private_ipv4="(^|[^0-9.])(10\.$octet|172\.(1[6-9]|2[0-9]|3[01])|192\.168|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))$last_two([^0-9]|$)"
-# The suffix must end the name: settings.local.json and self.local_cache are not host names.
-host_end='([^A-Za-z0-9._-]|\.([^A-Za-z0-9]|$)|$)'
-private_host="$private_ipv4|[A-Za-z0-9-]+\.(ts\.net|internal|local|lan)$host_end"
-private_path='/[h]ome/[A-Za-z0-9._-]+/|/[U]sers/[A-Za-z0-9._-]+/|/[r]oot/'
-email='[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
 noreply_email='(@users\.noreply\.github\.com$|^noreply@)'
 # The project name Mem Palace written as one word or hyphenated, in any case.
 foreign_reference='[m]em-?[p]alace'
@@ -40,10 +35,10 @@ scan() {
 
 shopt -s nocasematch
 findings=$({
-  scan credential s "$credential"
-  scan private-host i "$private_host"
-  scan private-path s "$private_path"
-  scan email i "$email" "$noreply_email"
+  scan credential s "$(pattern credential)"
+  scan private-host i "$(pattern private-host)"
+  scan private-path s "$(pattern private-path)"
+  scan email i "$(pattern email)" "$noreply_email"
   scan foreign-reference i "$foreign_reference"
 } | sort -u)
 [ -z "$findings" ] && exit 0

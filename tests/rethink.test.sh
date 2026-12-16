@@ -79,7 +79,7 @@ three_rounds=(
 fresh three-rounds "${three_rounds[@]}"
 echo '["bug"]' >"$GH_STUB_DIR/repo-labels.json"
 run "three rounds" 0 "$rethink" "$repo" "$issue"
-expect "three rounds: summary" '[.label, .rounds, .posted]' "[\"$label\",3,true]"
+expect "three rounds: summary" '[.label, .rounds, .posted, .outbound_removed]' "[\"$label\",3,true,0]"
 expect "three rounds: recurring" .recurring '["The parser ignores empty lines.","Rename `tmp` to a meaningful name."]'
 expect "three rounds: raised once" .once '["The exit code 4 is undocumented.","Add a test for a missing file."]'
 [ "$(posts)" -eq 1 ] || fail "three rounds: $(posts) comments posted, want 1"
@@ -132,6 +132,17 @@ fresh closer-ci-failed "## [claim] loop-a" "$(implementer_ready "$summary_marker
 run "a closer ci-failed counts as a revise" 0 "$rethink" "$repo" "$issue"
 [[ $(last_comment) == *"Revise verdicts: 1 (tester 0, critic 0, closer 1)."* ]] || fail "closer ci-failed: comment is
 $(last_comment)"
+
+# AC: a Critic item with a home-directory path arrives redacted; the exit stays 0.
+home_path=$(printf '/%s/alice/notes' home)
+fresh private-path "## [claim] loop-a" "$(implementer_ready "$summary_marker Added the parser.")" \
+  "$(critic_revise "- Read the settings from $home_path.")"
+run "private path" 0 "$rethink" "$repo" "$issue"
+expect "private path" '[.posted, .outbound_removed]' '[true,1]'
+[[ $(last_comment) == *"- Read the settings from [removed: private-path]notes. (round 1)"* ]] || fail "private path: not redacted:
+$(last_comment)"
+[[ $(last_comment) != *"$home_path"* ]] || fail "private path: posted unredacted"
+[ "$(last_comment | tail -1)" = "outbound-check: 1 passages removed (private-path)" ] || fail "private path: last line: $(last_comment | tail -1)"
 
 fresh no-revise "## [claim] loop-a" $'## [stage:implementer] ready for test\n\nAdded the parser.' $'## [stage:critic] APPROVE\n\n- Fine.'
 run "no revise" 2 "$rethink" "$repo" "$issue"

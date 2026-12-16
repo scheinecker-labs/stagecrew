@@ -3,12 +3,13 @@
 # Runs syntax_check, linter (when set) and then each of test_layers, in list order, of a
 #   scripts/config-check output on the branch checked out at <repo-path> and on pr_base
 #   (origin/<pr_base>, else <pr_base>) in a throwaway worktree, then the revert check; posts one
-#   "## [stage:tester] <verdict>" on the run's issue, ending with the scripts/audit-line line
-#   with --verdict <verdict>, and prints {verdict, commands: [{name, base_exit, branch_exit,
-#   seconds}], layers: [{name, base_exit, branch_exit, base_count, branch_count, seconds, revert:
-#   {ran, reason, exit}}], revert_check: {test_files, reverted, assigned: {<layer>: [paths]},
-#   unassigned: [paths]}, findings: [{verdict, class, command}]}; seconds cover the base and the
-#   branch run; a layer finding names the layer.
+#   "## [stage:tester] <verdict>" on the run's issue, its text passed through scripts/outbound-check
+#   --redact (the target from gh repo view in <repo-path>; unknown when that fails), ending with the
+#   scripts/audit-line line with --verdict <verdict>, and prints {verdict, commands: [{name,
+#   base_exit, branch_exit, seconds}], layers: [{name, base_exit, branch_exit, base_count,
+#   branch_count, seconds, revert: {ran, reason, exit}}], revert_check: {test_files, reverted,
+#   assigned: {<layer>: [paths]}, unassigned: [paths]}, findings: [{verdict, class, command}],
+#   outbound_removed}; seconds cover the base and the branch run; a layer finding names the layer.
 # Count: the tests a layer run executed, from its stdout and stderr, by the first of count_rules
 #   with a matching line: "sum" adds the numbers before "passed" and "failed" on the last matching
 #   line, "lines" counts the matching lines. No match: null, reported as unknown, not a FAIL.
@@ -65,6 +66,7 @@ base_sha=$(git -C "$repo" rev-parse --verify --quiet "$remote/$base_name^{commit
 branch_sha=$(git -C "$repo" rev-parse HEAD)
 merge_base=$(git -C "$repo" merge-base "$base_sha" "$branch_sha" 2>/dev/null) || unavailable "no merge base of $base_name and HEAD"
 . "$here/test-file-rule"
+. "$here/outbound-redact"
 fails_class=command-fails
 removed_class=tests-removed
 vacuous_class=tests-pass-without-change
@@ -191,7 +193,7 @@ result=$(jq -nc --argjson commands "$results" --argjson layers "$layer_results" 
 verdict=$(jq -r .verdict <<<"$result")
 audit=$("$here/audit-line" "$stage" --model script --effort script --verdict "$verdict" 2>&1) || unavailable "$audit"
 body=$(jq -r --arg header "## [stage:$stage] $verdict" --arg base "$base_name" --arg bsha "$base_sha" \
-  --arg hsha "$branch_sha" --arg audit "$audit" --argjson timeout "$timeout_s" --arg vacuous "$vacuous_class" \
+  --arg hsha "$branch_sha" --argjson timeout "$timeout_s" --arg vacuous "$vacuous_class" \
   --arg removed "$removed_class" --arg unassigned "$unassigned_name" --arg whole "$whole_reason" \
   --argjson to "$timeout_exit" --argjson nx "$not_executable_exit" --argjson nf "$not_found_exit" '
   def side($e): if $e == 0 then "pass" elif $e == $to then "timeout after \($timeout) s"
@@ -211,9 +213,10 @@ body=$(jq -r --arg header "## [stage:$stage] $verdict" --arg base "$base_name" -
         elif .class == $removed then $by_name[.command] as $c
           | "\(.verdict) `\(.command)`: \($c.base_count) tests on base, \($c.branch_count) on the branch (\($c.branch_count - $c.base_count))."
         else $by_name[.command] as $c | "\(.verdict) `\(.command)`: \(side($c.base_exit)) on base, \(side($c.branch_exit)) on the branch." end),
-        "recurrence: tester/\(.class)"),
-     (if .findings == [] then empty else "" end),
-     $audit] | join("\n")' <<<"$result")
+        "recurrence: tester/\(.class)")] | join("\n")' <<<"$result")
+target=$(cd "$repo" && gh repo view --json nameWithOwner 2>/dev/null | jq -r .nameWithOwner 2>/dev/null) || target=''
+outbound_redact "$target" "$body" "$repo"
+body=$outbound_text$'\n\n'${outbound_note:+$outbound_note$'\n'}$audit
 (cd "$repo" && gh issue comment "$issue" --body "$body" >/dev/null 2>&1) || unavailable "comment not posted on issue $issue"
-printf '%s\n' "$result"
+jq -c --argjson n "$outbound_removed" '. + {outbound_removed: $n}' <<<"$result"
 case $verdict in PASS) exit 0 ;; FAIL) exit 1 ;; *) exit 2 ;; esac

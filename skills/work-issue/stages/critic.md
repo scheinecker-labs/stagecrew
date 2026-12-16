@@ -75,5 +75,7 @@ Return the verdict, the `critic-verdict` output and the comment text to the pare
 - Only a safety or permission refusal stops you: a hook or gate that denies or asks, the merge
   gate, a permission denial. Report it to the parent as it is and stop. A refused command is a
   fact about your session, not a finding about the branch.
+- A deny whose reason starts `stagecrew outbound check` is not a refusal: rewrite only the lines
+  it names, keep the rest, and post again. The run does not stop.
 - A harness usage hint is not a refusal: follow it and continue.
 - Wait for a long command with a background run or a monitor, never with `sleep`.

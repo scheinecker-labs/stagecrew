@@ -117,7 +117,7 @@ close() { run "$1" "$2" "$closer" "$repo" "$issue" "$pr" --run "$tmp/run.json" -
 
 fresh merged "check: test" "pr-body: Closes #$issue"
 close merged 0
-expect "merged" '[.verdict, .exit, .pr, .head]' "[\"merged\",0,$pr,\"$head\"]"
+expect "merged" '[.verdict, .exit, .pr, .head, .outbound_removed]' "[\"merged\",0,$pr,\"$head\",0]"
 called "merged: workflows read on the head" "^api repos/$repo/contents/.github/workflows\\?ref=$head\$"
 calls | grep -qxF "pr merge $pr --repo $repo --squash --match-head-commit $head --subject feat: example (#$pr) --body Closes #$issue" \
   || fail "merged: no squash-merge in: $(calls)"
@@ -181,6 +181,19 @@ grep -qF '"pr-body: Fixes the example": the PR body lacks that text' <<<"$(comme
 not_called "pr-body missing: no merge" "$merge_call"
 not_called "pr-body missing: no merge gate" "issues/$pr/timeline"
 commented body-missing failed
+
+# AC: the body-missing case again, the missing text a home-directory path: the comment arrives
+# redacted, and the exit stays the body-missing case's 5.
+home_path=$(printf '/%s/alice/notes' home)
+fresh private-path "pr-body: see $home_path"
+close private-path 5
+expect "private path: removed passages" .outbound_removed 1
+grep -qF '"pr-body: see [removed: private-path]notes": the PR body lacks that text' <<<"$(comment)" \
+  || fail "private path: not redacted: $(comment)"
+! grep -qF "$home_path" <<<"$(comment)" || fail "private path: posted unredacted: $(comment)"
+[ "$(comment | tail -2 | head -1)" = "outbound-check: 1 passages removed (private-path)" ] \
+  || fail "private path: the outbound-check line is not above the audit line: $(comment)"
+commented private-path failed
 
 fresh check-missing "check: e2e"
 close check-missing 5

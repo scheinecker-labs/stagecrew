@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Usage: . scripts/outbound-redact; then outbound_redact <target-repo> <text> [<checkout>]
+# The outbound check of the comments scripts/tester, scripts/closer and scripts/rethink post: sets
+#   outbound_text to <text> passed through scripts/outbound-check --redact, run in <checkout>
+#   (default: the current directory), less its last line "outbound-check: <n> passages removed
+#   (<classes>)", that line in outbound_note (empty when nothing was removed), and <n> in
+#   outbound_removed. A script has no author to return a finding to, so a finding never stops it;
+#   when the check cannot run, the text goes out as it is.
+# Exit: outbound_redact returns 0.
+outbound_check=$(cd "${BASH_SOURCE[0]%/*}" && pwd)/outbound-check
+outbound_line='^outbound-check: ([0-9]+) passages removed'
+outbound_text='' outbound_note='' outbound_removed=0
+
+outbound_redact() {
+  local out
+  outbound_text=$2 outbound_note='' outbound_removed=0
+  out=$(cd "${3:-.}" && "$outbound_check" "$1" --redact <<<"$2" 2>/dev/null) || return 0
+  outbound_text=$out
+  [[ $out == *$'\n'* && ${out##*$'\n'} =~ $outbound_line ]] || return 0
+  outbound_text=${out%$'\n'*} outbound_note=${out##*$'\n'} outbound_removed=${BASH_REMATCH[1]}
+}
