@@ -7,9 +7,9 @@
 #   end it stays. Posts "## [stage:closer] <verdict>", its text passed through scripts/outbound-check
 #   --redact, ending with the scripts/audit-line line with the run's round and, on failed, the class
 #   of its cause, and prints {verdict, exit, cause, pr, head, notes, outbound_removed}.
-# CI source: the Actions workflow runs of the head, the latest run per workflow file counting.
-# Wait: every STAGECREW_POLL_S seconds, within ci_poll_cap_min, until each workflow file whose on:
-#   names pull_request without a paths or paths-ignore filter has a run and every run is completed.
+# CI source: the Actions workflow runs of the head, the latest per workflow file and event counting.
+# Wait: every STAGECREW_POLL_S seconds, within ci_poll_cap_min, until each workflow file whose on: names
+#   pull_request without a paths or paths-ignore filter has a pull_request run, all runs completed.
 # Exit: 0 merged; 2 CI pending at ci_poll_cap_min; 3 unavailable; 4 merge gate refused; 5 a deferred
 #   criterion does not hold; 6 CI failed.
 # Class of a failed cause, for exit 2, 5, 4, then exit 3: the PR or its head unreadable, the PR not
@@ -22,6 +22,7 @@ stage=closer
 poll_s=${STAGECREW_POLL_S:-30}
 workflows_dir=.github/workflows
 passing='["success", "neutral", "skipped"]'
+pr_event=pull_request
 check_prefix='check: '
 body_prefix='pr-body: '
 close_keyword=Closes
@@ -130,11 +131,12 @@ pr_trigger_awk='
   END { exit !(found && !filtered) }'
 
 runs='' jobs=''
-# Usage: read_runs; sets $runs to the [{id, path, status, conclusion}] of the latest workflow run per
-# workflow file on the head.
+# Usage: read_runs; sets $runs to the [{id, path, event, status, conclusion}] of the latest workflow
+# run per workflow file and event on the head.
 read_runs() {
   runs=$(gh api --paginate "repos/$slug/actions/runs?head_sha=$head" </dev/null 2>/dev/null \
-    | jq -cs '[.[].workflow_runs[] | {id, path, status, conclusion}] | group_by(.path) | map(max_by(.id))' 2>/dev/null) \
+    | jq -cs '[.[].workflow_runs[] | {id, path, event, status, conclusion}] | group_by([.path, .event])
+      | map(max_by(.id))' 2>/dev/null) \
     || unavailable "cannot read the workflow runs of $head" "$ci_unreadable_class"
 }
 
@@ -173,8 +175,8 @@ if [ "${#files[@]}" -gt 0 ]; then
     failed=$(jq -r --argjson ok "$passing" \
       '[.[] | select(.status == "completed" and (.conclusion as $c | $ok | index($c) | not)) | "\(.path) (\(.conclusion))"] | join(", ")' <<<"$runs")
     [ -z "$failed" ] || finish 6 "CI failed: $failed"
-    pending=$(jq -r --argjson want "$want" \
-      '[($want - map(.path))[] | "\(.) (no run)"] + [.[] | select(.status != "completed") | "\(.path) (\(.status))"] | join(", ")' <<<"$runs")
+    pending=$(jq -r --argjson want "$want" --arg e "$pr_event" \
+      '[($want - map(select(.event == $e) | .path))[] | "\(.) (no \($e) run)"] + [.[] | select(.status != "completed") | "\(.path) (\(.status))"] | join(", ")' <<<"$runs")
     [ -n "$pending" ] || break
     [ $((waited + poll_s)) -le "$cap_s" ] || finish 2 "CI pending at the cap of $((cap_s / 60)) min: $pending" "$pending_class"
     sleep "$poll_s"
