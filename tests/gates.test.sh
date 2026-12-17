@@ -122,6 +122,19 @@ check "comment-ratio within the limit" 0 "$gates/comment-ratio" "$repo"
 has_line "comment-ratio shebang excluded" "scripts/other: 0.0% (0/3)"
 has_line "comment-ratio total" "total: 9.1% (1/11)"
 
+# AC: comment-ratio --max with a value the fixture exceeds fails; without --max the limit is 15.
+check "comment-ratio --max exceeded" 1 "$gates/comment-ratio" "$repo" --max 9
+has_line "comment-ratio --max exceeded" "total: exceeds 9%"
+check "comment-ratio --max kept" 0 "$gates/comment-ratio" "$repo" --max 10
+repo=$work/ratio-high
+check "comment-ratio --max at the ratio" 0 "$gates/comment-ratio" "$repo" --max 25
+check "comment-ratio default 15" 1 "$gates/comment-ratio" "$repo"
+has_line "comment-ratio default 15" "total: exceeds 15%"
+for args in "--max" "--max x" "--max 9 extra" "extra --max 9"; do
+  read -ra words <<<"$args"
+  check "comment-ratio usage: $args" 2 "$gates/comment-ratio" "$repo" "${words[@]}"
+done
+
 repo=$(new_repo ratio-hooks)
 put "$repo" scripts/tool "#!/usr/bin/env bash" "echo a" "echo b" "echo c"
 put "$repo" hooks/hook "#!/usr/bin/env bash" "# what it does" "echo a"
@@ -144,7 +157,9 @@ for gate in leak-scan english-only comment-ratio; do
   check "$gate usage" 2 "$gates/$gate" "$work/clean" extra
   check "$gate on a missing directory" 2 "$gates/$gate" "$work/no-such-dir"
   check "$gate outside a git work tree" 2 env GIT_CEILING_DIRECTORIES="$work" "$gates/$gate" "$work/plain"
-  has_line "$gate outside a git work tree" "usage: $gate [<repo-dir>]"
+  usage_line="usage: $gate [<repo-dir>]"
+  [ "$gate" != comment-ratio ] || usage_line+=" [--max <percent>]"
+  has_line "$gate outside a git work tree" "$usage_line"
 done
 
 # tests/lint on a copy of this tree: clean first, then one red run per gate.
