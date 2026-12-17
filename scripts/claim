@@ -7,7 +7,7 @@
 # resume-route reads the latest "## [stage:critic]" comment for the one open PR that closes the issue:
 #   merge for APPROVE with a line "head-sha: <sha>" (the first counts) naming the PR head; critic for
 #   APPROVE without that line or naming another commit, and for REVISE; stop otherwise or for several PRs.
-#   With --config, a scripts/config-check output whose standards carry a visual block, merge becomes critic.
+#   With --config, a scripts/config-check output carrying standards.visual, merge becomes critic: it replays no visual verdict.
 # Exit: 0 done (acquired, released or nothing to release, a route printed); 2 refused, the reason
 #   in the JSON and on stderr; 3 unavailable (usage, gh or jq missing, a failed gh call, an unreadable
 #   --config file), one line on stderr only.
@@ -151,6 +151,5 @@ esac
 head=$(gh api "repos/$slug/pulls/$pr" 2>/dev/null | jq -er '.head.sha | strings' 2>/dev/null) \
   || unavailable "cannot read the head of PR $pr"
 [ "$reviewed" = "$head" ] || route critic "the latest Critic $approve_verdict names $head_key $reviewed, not the PR head $head"
-# The merge route replays no visual verdict, so the visual stage and the Critic run again.
 [ "$visual" != true ] || route critic "visual stage configured"
 route merge "the latest Critic verdict is $approve_verdict for the PR head $head"
