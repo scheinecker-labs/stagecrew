@@ -18,8 +18,8 @@ the loop, an exit this file does not name ends the run.
    `<config.json>` of every later call.
 3. The claim. `scripts/claim-id` prints this run's `<agent>`, then
    `scripts/claim acquire <slug> <issue> --agent-id <agent>`. When it refuses because an open PR
-   already closes the issue, `scripts/claim resume-route <slug> <issue>` instead: route `stop`
-   ends the run; route `merge` goes on at step 4 and resumes at the Closer with its `pr`; route
+   already closes the issue, `scripts/claim resume-route <slug> <issue> --config <config.json>`
+   instead: route `stop` ends the run; route `merge` goes on at step 4 and resumes at the Closer with its `pr`; route
    `critic` goes on at step 4 and resumes at the Tester with its `pr`.
 4. The branch: on the `merge` and `critic` routes, the head ref of its `pr`,
    `gh api repos/<slug>/pulls/<pr> --jq .head.ref`, never a name built anew; otherwise
