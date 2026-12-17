@@ -4,13 +4,14 @@
 #   one of the critic verdicts of skills/work-issue/config-fields.json; its one severity line,
 #   severity: {"blocker":n,"important":n,"nit":n,"unverified":n,"deferred":n}; and its items, the list
 #   lines at the left margin under the critic_items marker heading, up to the next heading.
-#   Prints {verdict, severity, items}. The approving verdict is consistent only with no blocker and
-#   nothing unverified, and only with a line "head-sha: <40-hex sha>" naming the reviewed head;
-#   deferred counts what is observable only once the pull request exists.
-# Exit: 0 parsed; 2 malformed (header, verdict or severity line), the reason on stderr; 4 inconsistent
-#   (a blocker or something unverified), the JSON printed and the reason on stderr; 5 no head-sha line,
-#   the JSON printed and the reason on stderr; when both 4 and 5 apply, 4 with both reasons on stderr;
-#   3 unavailable (usage, jq missing, an unreadable comment or schema), one line on stderr only.
+#   Prints {verdict, severity, items, record}, record being the verdict to record. The approving verdict
+#   is consistent only with no blocker and nothing unverified, and only with a line naming the reviewed
+#   head, "head-sha: <40-hex sha>"; deferred counts what is observable only once the pull request exists.
+# Exit: 0 parsed, record the verdict; 2 malformed (header, verdict or severity line), verdict, severity
+#   and record null, items []; 4 inconsistent (a blocker or something unverified), record the revising
+#   verdict; 5 no head-sha line, record null; when both 4 and 5 apply, 4 with both reasons; on 2, 4 and
+#   5 the JSON printed and the reason on stderr; 3 unavailable (usage, jq missing, an unreadable comment
+#   or schema), no JSON, one line on stderr only.
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 fields=$here/../skills/work-issue/config-fields.json
@@ -19,6 +20,8 @@ header="## [stage:$critic_stage] "
 head_key=head-sha
 severity_marker='severity:'
 severity_keys='["blocker","important","nit","unverified","deferred"]'
+inconsistent_exit=4
+no_head_exit=5
 
 unavailable() { echo "critic-verdict: unavailable: $1" >&2; exit 3; }
 [ "$#" -eq 1 ] || unavailable "usage: critic-verdict <comment-file>"
@@ -47,21 +50,24 @@ result=$(jq -n -c --rawfile body "$1" --argjson schema "$schema" --arg header "$
     | (if $i == null then [] else $lines[$i + 1:] end) as $after
     | ($after | map(test("^#{1,6}\\s")) | index(true) // ($after | length)) as $stop
     | {verdict: $verdict, severity: $s, approved: ($schema.verdicts[$verdict] == "next"),
+       revise: ([$schema.verdicts | to_entries[] | select(.value == "revise") | .key][0]),
        has_head: any($lines[]; test("^\($k): [0-9a-f]{40}$")),
        items: [$after[:$stop][] | capture("^(?:[-*]|[0-9]+\\.)\\s+(?:\\[[ xX]\\]\\s+)?(?<t>.*\\S)").t]}
     end' 2>/dev/null) || unavailable "cannot parse $1"
 if jq -e '.error' <<<"$result" >/dev/null; then
   echo "critic-verdict: malformed: $(jq -r .error <<<"$result")" >&2
+  jq -n -c '{verdict: null, severity: null, items: [], record: null}'
   exit 2
 fi
-jq -c '{verdict, severity, items}' <<<"$result"
 rc=0
 if jq -e '.approved and (.severity.blocker > 0 or .severity.unverified > 0)' <<<"$result" >/dev/null; then
   echo "critic-verdict: inconsistent: $(jq -r '"\(.verdict) with blocker \(.severity.blocker), unverified \(.severity.unverified)"' <<<"$result")" >&2
-  rc=4
+  rc=$inconsistent_exit
 fi
 if jq -e '.approved and (.has_head | not)' <<<"$result" >/dev/null; then
   echo "critic-verdict: no head-sha: $(jq -r .verdict <<<"$result") has no line \"$head_key: <40-hex sha>\"" >&2
-  [ "$rc" -ne 0 ] || rc=5
+  [ "$rc" -ne 0 ] || rc=$no_head_exit
 fi
+jq -c --argjson rc "$rc" --argjson inconsistent "$inconsistent_exit" '{verdict, severity, items,
+  record: (if $rc == 0 then .verdict elif $rc == $inconsistent then .revise else null end)}' <<<"$result"
 exit "$rc"

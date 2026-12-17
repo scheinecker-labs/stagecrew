@@ -213,7 +213,7 @@ dispatch() {
       refused=1
       return 0
     fi
-    verdict=$(jq -r .verdict <<<"$out")
+    verdict=$(jq -r .record <<<"$out")
     : >"$keep/deferred"
     run "$name: record critic" 0 "$scripts/run-state" record critic "$verdict" --deferred-file "$keep/deferred" || return 1
   else
@@ -266,7 +266,7 @@ replay() {
     if [ "$stage" = critic ]; then
       run "$name: critic-verdict" 0 "$scripts/critic-verdict" "$comment" || return 1
       : >"$keep/deferred"
-      run "$name: replay critic" 0 "$scripts/run-state" record critic "$(jq -r .verdict <<<"$out")" --deferred-file "$keep/deferred" || return 1
+      run "$name: replay critic" 0 "$scripts/run-state" record critic "$(jq -r .record <<<"$out")" --deferred-file "$keep/deferred" || return 1
     else
       run "$name: replay $stage" 0 "$scripts/run-state" record "$stage" "$verdict" --detail-file "$comment" || return 1
     fi
@@ -421,7 +421,7 @@ critic_head=0 critic_exit=5
 drive critic-no-head validator:GO implementer:PASS critic:APPROVE || fail "critic-no-head: the drive ended early"
 critic_head=1 critic_exit=0
 expect_actions "dispatch validator" "dispatch implementer" "script tester" "dispatch critic" "refused critic: exit 5"
-jq -e '.verdict == "APPROVE"' "$keep/critic-verdict.out" >/dev/null \
+jq -e '.verdict == "APPROVE" and .record == null' "$keep/critic-verdict.out" >/dev/null \
   || fail "critic-no-head: critic-verdict stdout $(<"$keep/critic-verdict.out")"
 grep -qF 'no head-sha' "$keep/critic-verdict.err" || fail "critic-no-head: critic-verdict stderr $(<"$keep/critic-verdict.err")"
 run "critic-no-head: next-step after the refusal" 0 "$scripts/next-step" "$state" \
@@ -433,7 +433,8 @@ critic_tail=' extra' critic_exit=2
 drive critic-heading validator:GO implementer:PASS critic:APPROVE || fail "critic-heading: the drive ended early"
 critic_tail='' critic_exit=0
 expect_actions "dispatch validator" "dispatch implementer" "script tester" "dispatch critic" "refused critic: exit 2"
-[ -z "$(<"$keep/critic-verdict.out")" ] || fail "critic-heading: critic-verdict stdout $(<"$keep/critic-verdict.out")"
+jq -e '.record == null and .verdict == null' "$keep/critic-verdict.out" >/dev/null \
+  || fail "critic-heading: critic-verdict stdout $(<"$keep/critic-verdict.out")"
 grep -qF 'not exactly' "$keep/critic-verdict.err" || fail "critic-heading: critic-verdict stderr $(<"$keep/critic-verdict.err")"
 ! calls | grep -q '^pr create' || fail "critic-heading: a PR was opened"
 

@@ -64,9 +64,11 @@ Ask `scripts/next-step "$STAGECREW_TMP_DIR/run.json"` and act on its `action`.
    that model and that effort; a comment without it is not a verdict.
 4. Record the verdict from the comment's first line,
    `scripts/run-state record <stage> <verdict> --detail-file <comment>`. For the Critic, run
-   `scripts/critic-verdict <comment>` and record the verdict it prints, with
-   `--deferred-file <file>`: the criteria the Critic marked deferred, one per line, each
-   `check: <name>` or `pr-body: <text>`.
+   `scripts/critic-verdict <comment>` and record only its `record`, never the comment's verdict,
+   with `--deferred-file <file>`: the criteria the Critic marked deferred, one per line, each
+   `check: <name>` or `pr-body: <text>`. When `record` is `null`, record nothing and dispatch the
+   Critic once more in this round, its brief with `--append-file` holding the script's stderr
+   reason; when `record` is `null` again, record `ESCALATE`, which stops the run.
 
 **`script`**: the stage's own script runs it; no subagent.
 

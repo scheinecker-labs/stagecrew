@@ -101,10 +101,11 @@ head_line='' comment REVISE "$(severity important=1)" '- important: no test for 
 run "AC 1: revise without head-sha" 0 "$verdict" "$work/comment.md"
 [ -z "$err" ] || fail "AC 1: revise without head-sha: stderr: $err"
 
-# Usage: malformed <name> <stderr-part>; $work/comment.md must be refused as malformed.
+# Usage: malformed <name> <stderr-part>; $work/comment.md must be refused as malformed, with the JSON
+# that records nothing.
 malformed() {
   run "$1" 2 "$verdict" "$work/comment.md"
-  [ -z "$out" ] || fail "$1: stdout not empty: $out"
+  expect "$1: printed" . '{"verdict":null,"severity":null,"items":[],"record":null}'
   [[ $err == *"malformed: "*"$2"* ]] || fail "$1: stderr lacks '$2': $err"
 }
 comment APPROVE "$(severity)"
@@ -145,8 +146,31 @@ malformed "fractional count" "non-negative integer"
 comment APPROVE "$(severity nit='"1"')"
 malformed "string count" "non-negative integer"
 
+# AC 1: record says what to record for each exit.
+comment APPROVE "$(severity)"
+run "AC 1: record, approve with head-sha" 0 "$verdict" "$work/comment.md"
+expect "AC 1: record, approve with head-sha" .record '"APPROVE"'
+comment REVISE "$(severity important=1)" '- important: no test for exit 3.'
+run "AC 1: record, revise" 0 "$verdict" "$work/comment.md"
+expect "AC 1: record, revise" .record '"REVISE"'
+comment APPROVE "$(severity blocker=1)"
+run "AC 1: record, approve with a blocker" 4 "$verdict" "$work/comment.md"
+expect "AC 1: record, approve with a blocker" '[.verdict, .record]' '["APPROVE","REVISE"]'
+head_line='' comment APPROVE "$(severity)"
+run "AC 1: record, approve without head-sha" 5 "$verdict" "$work/comment.md"
+expect "AC 1: record, approve without head-sha" '[.verdict, .record]' '["APPROVE",null]'
+head_line='' comment APPROVE "$(severity unverified=1)"
+run "AC 1: record, approve with unverified, without head-sha" 4 "$verdict" "$work/comment.md"
+expect "AC 1: record, approve with unverified, without head-sha" .record '"REVISE"'
+comment APPROVE "$(severity)"
+sed -i '1s/.*/## Critic review/' "$work/comment.md"
+run "AC 1: record, malformed header" 2 "$verdict" "$work/comment.md"
+expect "AC 1: record, malformed header" '[.verdict, .severity, .items, .record]' '[null,null,[],null]'
+
 run "usage" 3 "$verdict"
+[ -z "$out" ] || fail "usage: stdout not empty: $out"
 run "missing file" 3 "$verdict" "$work/none.md"
+[ -z "$out" ] || fail "missing file: stdout not empty: $out"
 
 [ "$failures" -eq 0 ] && echo "critic-verdict: all passed"
 exit $((failures > 0))
