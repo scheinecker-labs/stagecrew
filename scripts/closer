@@ -7,11 +7,13 @@
 #   end it stays. Posts "## [stage:closer] <verdict>", its text passed through scripts/outbound-check
 #   --redact, ending with the scripts/audit-line line with the run's round and, on failed, the class
 #   of its cause, and prints {verdict, exit, cause, pr, head, notes, outbound_removed}.
-#   STAGECREW_POLL_S sets the seconds between CI reads.
+# CI source: the Actions workflow runs of the head, the latest run per workflow file counting.
+# Wait: every STAGECREW_POLL_S seconds, within ci_poll_cap_min, until each workflow file whose on:
+#   names pull_request without a paths or paths-ignore filter has a run and every run is completed.
 # Exit: 0 merged; 2 CI pending at ci_poll_cap_min; 3 unavailable; 4 merge gate refused; 5 a deferred
 #   criterion does not hold; 6 CI failed.
 # Class of a failed cause, for exit 2, 5, 4, then exit 3: the PR or its head unreadable, the PR not
-#   open, the workflows or check runs unreadable, the gate unavailable, the merge or a later step failed.
+#   open, the workflows or their runs unreadable, the gate unavailable, the merge or a later step failed.
 #   <class> from this list: ci-pending deferred-unmet gate-refused pr-unreadable pr-not-open ci-unreadable gate-unavailable merge-failed after-merge
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
@@ -102,38 +104,83 @@ head=$(jq -r .head <<<"$facts")
 [[ $head =~ ^[0-9a-f]{40}$ ]] || unavailable "not a head SHA: '$head'" "$pr_unreadable_class"
 [ "$(jq -r .state <<<"$facts")" = open ] || unavailable "PR $pr is not open" "$pr_closed_class"
 
-runs=''
-# Usage: read_runs; sets $runs to the [{name, status, conclusion}] of the check runs on the head.
+# Exit 0 when the workflow text on stdin has an on: that names pull_request without a paths or
+# paths-ignore filter under it; a text match, not a YAML parser.
+pr_trigger_awk='
+  /^[ \t]*(#.*)?$/ { next }
+  { sub(/[ \t]+#.*$/, "") }
+  !in_on {
+    if (match($0, /^["\047]?on["\047]?[ \t]*:/)) {
+      rest = substr($0, RLENGTH + 1)
+      if (rest ~ /[^ \t]/) { found = rest ~ /pull_request([^_A-Za-z0-9]|$)/; filtered = rest ~ /paths/; exit }
+      in_on = 1
+    }
+    next
+  }
+  /^[^ \t]/ { exit }
+  {
+    match($0, /^[ \t]*/)
+    if (under && RLENGTH > pr_indent) { if ($0 ~ /^[ \t]*paths(-ignore)?[ \t]*:/) filtered = 1; next }
+    under = 0
+    if ($0 ~ /^[ \t]*(-[ \t]*)?["\047]?pull_request["\047]?[ \t]*(:|$)/) {
+      found = 1; under = 1; pr_indent = RLENGTH
+      if ($0 ~ /:.*paths/) filtered = 1
+    }
+  }
+  END { exit !(found && !filtered) }'
+
+runs='' jobs=''
+# Usage: read_runs; sets $runs to the [{id, path, status, conclusion}] of the latest workflow run per
+# workflow file on the head.
 read_runs() {
-  runs=$(gh api --paginate "repos/$slug/commits/$head/check-runs" </dev/null 2>/dev/null \
-    | jq -cs '[.[].check_runs[] | {name, status, conclusion}]' 2>/dev/null) \
-    || unavailable "cannot read the check runs of $head" "$ci_unreadable_class"
+  runs=$(gh api --paginate "repos/$slug/actions/runs?head_sha=$head" </dev/null 2>/dev/null \
+    | jq -cs '[.[].workflow_runs[] | {id, path, status, conclusion}] | group_by(.path) | map(max_by(.id))' 2>/dev/null) \
+    || unavailable "cannot read the workflow runs of $head" "$ci_unreadable_class"
 }
 
+# Usage: read_jobs; sets $jobs to the [{name, conclusion}] of the jobs of the runs in $runs.
+read_jobs() {
+  local id
+  [ -n "$runs" ] || read_runs
+  jobs=$(for id in $(jq -r '.[].id' <<<"$runs"); do
+      gh api --paginate "repos/$slug/actions/runs/$id/jobs" </dev/null 2>/dev/null || exit 1
+    done | jq -cs '[.[].jobs[] | {name, conclusion}]' 2>/dev/null) \
+    || unavailable "cannot read the jobs of the workflow runs of $head" "$ci_unreadable_class"
+}
+
+files=()
 if listing=$(gh api "repos/$slug/contents/$workflows_dir?ref=$head" 2>&1); then
-  has_ci=$(jq -r 'if type == "array" then any(.[]; .name | test("\\.ya?ml$")) else error end' <<<"$listing" 2>/dev/null) \
+  names=$(jq -r 'if type == "array" then .[] | .name | select(test("\\.ya?ml$")) else error end' <<<"$listing" 2>/dev/null) \
     || unavailable "unreadable listing of $workflows_dir" "$ci_unreadable_class"
-elif [[ $listing == *"HTTP 404"* ]]; then
-  has_ci=false
-else
+  [ -z "$names" ] || mapfile -t files <<<"$names"
+elif [[ $listing != *"HTTP 404"* ]]; then
   unavailable "cannot list $workflows_dir on $head" "$ci_unreadable_class"
 fi
 
-if [ "$has_ci" = true ]; then
+expected=()
+for file in "${files[@]+"${files[@]}"}"; do
+  text=$(gh api "repos/$slug/contents/$workflows_dir/$file?ref=$head" 2>/dev/null \
+    | jq -er '.content | gsub("\\s"; "") | @base64d' 2>/dev/null) \
+    || unavailable "cannot read $workflows_dir/$file on $head" "$ci_unreadable_class"
+  if awk "$pr_trigger_awk" <<<"$text"; then expected+=("$workflows_dir/$file"); fi
+done
+
+if [ "${#files[@]}" -gt 0 ]; then
+  want=$(jq -nc '$ARGS.positional' --args "${expected[@]+"${expected[@]}"}")
   waited=0
   while :; do
     read_runs
     failed=$(jq -r --argjson ok "$passing" \
-      '[.[] | select(.status == "completed" and (.conclusion as $c | $ok | index($c) | not)) | "\(.name) (\(.conclusion))"] | join(", ")' <<<"$runs")
+      '[.[] | select(.status == "completed" and (.conclusion as $c | $ok | index($c) | not)) | "\(.path) (\(.conclusion))"] | join(", ")' <<<"$runs")
     [ -z "$failed" ] || finish 6 "CI failed: $failed"
-    pending=$(jq -r 'if length == 0 then "no check run yet"
-      else [.[] | select(.status != "completed") | "\(.name) (\(.status))"] | join(", ") end' <<<"$runs")
+    pending=$(jq -r --argjson want "$want" \
+      '[($want - map(.path))[] | "\(.) (no run)"] + [.[] | select(.status != "completed") | "\(.path) (\(.status))"] | join(", ")' <<<"$runs")
     [ -n "$pending" ] || break
     [ $((waited + poll_s)) -le "$cap_s" ] || finish 2 "CI pending at the cap of $((cap_s / 60)) min: $pending" "$pending_class"
     sleep "$poll_s"
     waited=$((waited + poll_s))
   done
-  notes+=("CI: $(jq length <<<"$runs") check runs passed")
+  notes+=("CI: $(jq length <<<"$runs") workflow runs passed, ${#expected[@]} of ${#files[@]} workflows waited for")
 else
   notes+=("CI: none, no workflow in $workflows_dir")
 fi
@@ -143,9 +190,9 @@ unmet=()
 while IFS= read -r line; do
   case $line in
     "$check_prefix"*)
-      [ -n "$runs" ] || read_runs
-      jq -e --arg n "${line#"$check_prefix"}" 'any(.[]; .name == $n and .conclusion == "success")' <<<"$runs" >/dev/null \
-        || unmet+=("\"$line\": no successful check run of that name") ;;
+      [ -n "$jobs" ] || read_jobs
+      jq -e --arg n "${line#"$check_prefix"}" 'any(.[]; .name == $n and .conclusion == "success")' <<<"$jobs" >/dev/null \
+        || unmet+=("\"$line\": no successful job of that name in the workflow runs") ;;
     "$body_prefix"*)
       [[ $pr_body == *"${line#"$body_prefix"}"* ]] || unmet+=("\"$line\": the PR body lacks that text") ;;
     *) unmet+=("\"$line\": neither $check_prefix<name> nor $body_prefix<text>") ;;
