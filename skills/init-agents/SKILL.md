@@ -35,7 +35,12 @@ allowed models are in `skills/work-issue/config-fields.json`.
    that checks it, and suggest one from what step 1 found: the linter, the analyzer settings, a
    test. With a command, the entry is `{"rule": ..., "check": <command>}`. Without one, record
    `"check": "none"` and ask for the reason no tool can check it: `{"rule": ..., "check":
-   "none", "reason": ...}`. The answer is `rules`; with no rule named, there is no `rules`.
+   "none", "reason": ...}`. In every repository, also propose a rule that limits comments, with
+   15 % of the lines of a changed file as the suggested default, and ask for the repository's own
+   form: a ratio, or a form such as "doc comments only on types, at most three lines". Record the
+   answer as a rule: with the repository's own check if it has one (a linter or analyzer rule),
+   else with `"check": "none"` and the reason `"diff-smells reports the ratio and the Critic
+   judges it"`. The answer is `rules`; with no rule named, there is no `rules`.
 6. Ask whether the repository has a user interface. If so, ask for the command that starts the
    application in the foreground from the repository root, its base URL and the paths of the
    pages to open, and propose each from what step 1 found. The answer is `visual`,

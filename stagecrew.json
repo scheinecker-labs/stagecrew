@@ -29,6 +29,19 @@
   "rules": [
     { "rule": "No secrets in the repository", "check": "tests/gates/leak-scan" },
     {
+      "rule": "Every stage brief is at most the number of bytes its check names",
+      "check": "tests/gates/brief-size 5760"
+    },
+    {
+      "rule": "Scripts keep comments to at most the percentage their check names",
+      "check": "tests/gates/comment-ratio . --max 15"
+    },
+    {
+      "rule": "A limit in these rules is raised only when the issue says so",
+      "check": "none",
+      "reason": "the Critic judges whether the issue asks for the raise"
+    },
+    {
       "rule": "Code comments state what and why; never history, review rounds, issue numbers or ADR pointers",
       "check": "none",
       "reason": "diff-smells reports facts the Critic judges"

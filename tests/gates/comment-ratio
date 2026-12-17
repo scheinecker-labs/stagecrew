@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
-# Usage: tests/gates/comment-ratio [<repo-dir>]
+# Usage: tests/gates/comment-ratio [<repo-dir>] [--max <percent>]
 # Prints the comment ratio per script (a file starting with #!) in scripts/ and hooks/ and in total,
 # and <file>:<line>: history for a comment line in scripts/, hooks/ or tests/ with a history marker.
+# The total fails above <percent>, default_percent without --max.
 # Exit: 0 clean, 1 findings, 2 usage.
 set -euo pipefail
-usage() { echo "usage: comment-ratio [<repo-dir>]" >&2; exit 2; }
-[ "$#" -le 1 ] || usage
-cd "${1:-.}" 2>/dev/null || usage
+default_percent=15
+usage() { echo "usage: comment-ratio [<repo-dir>] [--max <percent>]" >&2; exit 2; }
+repo_dir=.
+if [ "$#" -gt 0 ] && [ "$1" != --max ]; then repo_dir=$1; shift; fi
+max_percent=$default_percent
+if [ "$#" -gt 0 ]; then
+  [ "$#" -eq 2 ] && [ "$1" = --max ] && [[ $2 =~ ^[0-9]+$ ]] || usage
+  max_percent=$((10#$2))
+fi
+cd "$repo_dir" 2>/dev/null || usage
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || usage
 
-max_percent=15
 history_marker='\bround [0-9]+|\bpreviously\b|\bno longer\b|#[0-9]+|\badr\b|docs/adr'
 fail=0
 
