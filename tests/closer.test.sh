@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: tests/closer.test.sh
-# Runs scripts/closer against tests/stubs/gh with PR, workflow, check-run, merge-gate and issue
+# Runs scripts/closer against tests/stubs/gh with PR, workflow, workflow-run, job, merge-gate and issue
 # fixtures built at runtime, on runs built with scripts/run-state, and checks the calls it made.
 # Exit: 0 all passed, 1 a case failed.
 set -euo pipefail
@@ -39,6 +39,8 @@ hint_prefixed='hint: the base branch policy prohibits the merge'
 to_hint='To get past the policy, ask a maintainer'
 warning_hint='warning: an earlier line'
 max_doc_bytes=5120
+pr_workflow=$'on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest'
+runs_call="^api --paginate repos/$repo/actions/runs\\?head_sha=$head\$"
 
 fail() { echo "not ok: $*"; failures=$((failures + 1)); }
 
@@ -80,11 +82,30 @@ commented() {
 # Usage: says <name> <text>; the cause in the last stdout contains <text>.
 says() { [[ $(jq -r .cause <<<"$out" 2>/dev/null) == *"$2"* ]] || fail "$1: cause does not say '$2': $out"; }
 
-# Usage: checks <json-array of [name, status, conclusion]> [next]; the check runs on the head, or the
-# ones served from the second read on.
-checks() {
-  local file=$GH_STUB_DIR/api/repos/$repo/commits/$head/check-runs${2:+.$2}.json
-  jq -n --argjson r "$1" '{total_count: ($r | length), check_runs: ($r | map({name: .[0], status: .[1], conclusion: .[2]}))}' >"$file"
+# Usage: workflow <file> <text>; adds <file> with <text>, base64 as the contents API serves it, to
+# .github/workflows on the head.
+workflow() {
+  local dir=$GH_STUB_DIR/api/repos/$repo/contents/.github
+  mkdir -p "$dir/workflows"
+  jq --arg n "$1" '. + [{name: $n, type: "file"}]' "$dir/workflows.json" >"$dir/workflows.new"
+  mv -f "$dir/workflows.new" "$dir/workflows.json"
+  jq -n --arg c "$(printf '%s\n' "$2" | base64)" '{encoding: "base64", content: $c}' >"$dir/workflows/$1.json"
+}
+
+# Usage: runs <json-array of [file, status, conclusion]> [next]; the workflow runs on the head, the
+# n-th with id n, or the ones served from the second read on.
+runs() {
+  jq -n --argjson r "$1" '{total_count: ($r | length), workflow_runs: ($r | to_entries | map({id: (.key + 1),
+    path: ".github/workflows/\(.value[0])", status: .value[1], conclusion: .value[2]}))}' \
+    >"$GH_STUB_DIR/api/repos/$repo/actions/runs${2:+.$2}.json"
+}
+
+# Usage: run_jobs <run-id> <json-array of [name, conclusion]>; the jobs of that workflow run.
+run_jobs() {
+  local dir=$GH_STUB_DIR/api/repos/$repo/actions/runs/$1
+  mkdir -p "$dir"
+  jq -n --argjson j "$2" '{total_count: ($j | length), jobs: ($j | map({name: .[0], status: "completed", conclusion: .[1]}))}' \
+    >"$dir/jobs.json"
 }
 
 # Usage: [revised=1] fresh <name> [<deferred-line>...]; stub fixtures for a mergeable PR with passing
@@ -96,7 +117,8 @@ fresh() {
   export GH_STUB_DIR=$work/$name/gh
   tmp=$work/$name/tmp
   api=$GH_STUB_DIR/api/repos/$repo
-  mkdir -p "$api/pulls" "$api/issues/$pr" "$api/commits/$head" "$api/collaborators/owner" "$api/contents/.github" "$tmp"
+  mkdir -p "$api/pulls" "$api/issues/$pr" "$api/commits/$head" "$api/collaborators/owner" "$api/contents/.github" \
+    "$api/actions" "$tmp"
   jq -n --argjson n "$pr" --arg h "$head" --arg r "$ref" --arg l "$label" --arg b "Closes #$issue" \
     --arg repo "$repo" '{number: $n, state: "open", title: "feat: example", body: $b, labels: [{name: $l}],
       head: {sha: $h, ref: $r, repo: {full_name: $repo}}}' \
@@ -105,8 +127,10 @@ fresh() {
   jq -n --arg l "$label" '[{event: "labeled", label: {name: $l}, actor: {login: "owner"}, created_at: "2026-12-01T11:00:00Z"}]' \
     >"$api/issues/$pr/timeline.json"
   jq -n '{role_name: "admin"}' >"$api/collaborators/owner/permission.json"
-  jq -n '[{name: "ci.yml", type: "file"}]' >"$api/contents/.github/workflows.json"
-  checks '[["test", "completed", "success"]]'
+  jq -n '[{name: "README.md", type: "file"}]' >"$api/contents/.github/workflows.json"
+  workflow ci.yml "$pr_workflow"
+  runs '[["ci.yml", "completed", "success"]]'
+  run_jobs 1 '[["test", "success"]]'
   jq -n --arg c "## [claim] $agent" '{labels: [], comments: [{body: $c}]}' >"$GH_STUB_DIR/issue.json"
   printf '%s\n' "$agent" >"$tmp/agent-id"
   jq -n --arg r "$work/$name/no-repo" --arg p "$work/$name/no-repo/wt" --arg b "$ref" \
@@ -131,6 +155,10 @@ fresh merged "check: test" "pr-body: Closes #$issue"
 close merged 0
 expect "merged" '[.verdict, .exit, .pr, .head, .outbound_removed]' "[\"merged\",0,$pr,\"$head\",0]"
 called "merged: workflows read on the head" "^api repos/$repo/contents/.github/workflows\\?ref=$head\$"
+called "merged: the workflow file read on the head" "^api repos/$repo/contents/.github/workflows/ci.yml\\?ref=$head\$"
+called "merged: CI read from the workflow runs of the head" "$runs_call"
+called "merged: the jobs of the run read for check: test" "^api --paginate repos/$repo/actions/runs/1/jobs\$"
+not_called "merged: a file that is no workflow not read" "README"
 calls | grep -qxF "pr merge $pr --repo $repo --squash --match-head-commit $head --subject feat: example (#$pr) --body Closes #$issue" \
   || fail "merged: no squash-merge in: $(calls)"
 # AC: the merge call carries no --author-email.
@@ -152,45 +180,95 @@ merge_line=$(calls | grep -nE "$merge_call" | head -1 | cut -d: -f1)
 [ -n "$gate_line" ] && [ -n "$merge_line" ] && [ "$gate_line" -lt "$merge_line" ] || fail "merged: the merge gate did not run before the merge"
 
 fresh no-workflows
-rm -f "$GH_STUB_DIR/api/repos/$repo/contents/.github/workflows.json" "$GH_STUB_DIR/api/repos/$repo/commits/$head/check-runs.json"
+rm -f "$GH_STUB_DIR/api/repos/$repo/contents/.github/workflows.json" "$GH_STUB_DIR/api/repos/$repo/actions/runs.json"
 : >"$GH_STUB_DIR/api/repos/$repo/contents/.github/workflows.404"
 close no-workflows 0
 expect "no workflows: merged" .verdict '"merged"'
-not_called "no workflows: no wait for CI" "check-runs"
+not_called "no workflows: no wait for CI" "actions/runs"
 called "no workflows: the merge gate ran" "issues/$pr/timeline"
 
 fresh pending
-checks '[["test", "completed", "success"], ["e2e", "in_progress", null]]'
+workflow e2e.yml "$pr_workflow"
+runs '[["ci.yml", "completed", "success"], ["e2e.yml", "in_progress", null]]'
 close pending 2
 expect "pending" '[.verdict, .exit]' '["failed",2]'
-says "pending: names the check" "e2e (in_progress)"
+says "pending: names the workflow file" ".github/workflows/e2e.yml (in_progress)"
 not_called "pending: no merge" "$merge_call"
 not_called "pending: no merge gate" "issues/$pr/timeline"
 commented pending failed ci-pending
 # AC: after failed the temporary directory still exists, its run state with it.
 [ -f "$tmp/run.json" ] || fail "pending: the temporary directory $tmp was removed"
 
+# AC: an expected workflow that never gets a run ends at the cap with exit 2, its file named.
 fresh no-run-yet
-checks '[]'
+workflow e2e.yml "$pr_workflow"
 close no-run-yet 2
-says "no check run yet" "no check run yet"
-not_called "no check run yet: no merge" "$merge_call"
+says "never a run: names the workflow file" "CI pending at the cap of 30 min: .github/workflows/e2e.yml (no run)"
+not_called "never a run: no merge" "$merge_call"
+commented no-run-yet failed ci-pending
 
+# AC: a failed run ends the closer as a CI failure.
 fresh ci-failed
-checks '[["test", "completed", "failure"], ["e2e", "in_progress", null]]'
+workflow e2e.yml "$pr_workflow"
+runs '[["ci.yml", "completed", "failure"], ["e2e.yml", "in_progress", null]]'
 close ci-failed 6
 expect "ci failed" '[.verdict, .exit]' '["ci-failed",6]'
-says "ci failed: names the check" "test (failure)"
+says "ci failed: names the workflow file" ".github/workflows/ci.yml (failure)"
 not_called "ci failed: no merge" "$merge_call"
 commented ci-failed ci-failed
 
+# AC: two expected workflows, the run of the second appearing on a later poll: the closer waits,
+# then merges.
 fresh poll
-checks '[["test", "in_progress", null]]'
-checks '[["test", "completed", "success"]]' next
+workflow e2e.yml "$pr_workflow"
+runs '[["ci.yml", "completed", "success"]]'
+runs '[["ci.yml", "completed", "success"], ["e2e.yml", "completed", "success"]]' next
 jq '.standards.ci_poll_cap_min = 1' "$work/config.json" >"$work/one-minute.json"
 STAGECREW_POLL_S=1 close poll 0 "$work/one-minute.json"
-[ "$(calls | grep -c check-runs)" -eq 2 ] || fail "poll: check runs not read twice: $(calls)"
+[ "$(calls | grep -cE "$runs_call")" -eq 2 ] || fail "poll: the workflow runs not read twice: $(calls)"
 called "poll: merged after CI passed" "$merge_call"
+expect "poll: both runs counted" '.notes | index("CI: 2 workflow runs passed, 2 of 2 workflows waited for") != null' true
+
+# AC: a workflow with a paths filter under pull_request, and one without pull_request, are not
+# waited for: the closer merges on the first read of the runs.
+fresh not-waited
+workflow docs.yml $'on:\n  pull_request:\n    paths:\n      - docs/**\njobs: {}'
+workflow release.yml $'name: pull_request checks\non:\n  push:\n    branches: [main]\njobs: {}'
+close not-waited 0
+[ "$(calls | grep -cE "$runs_call")" -eq 1 ] || fail "not waited: the workflow runs not read once: $(calls)"
+expect "not waited: only ci.yml waited for" '.notes | index("CI: 1 workflow runs passed, 1 of 3 workflows waited for") != null' true
+
+# Usage: trigger <want-exit> <on-text>; a workflow file with <on-text> and no run: exit 2 when it is
+# waited for, 0 when not.
+trigger() {
+  fresh trigger
+  workflow extra.yaml "$2"$'\njobs: {}'
+  close "trigger '$2'" "$1"
+  rm -rf "$work/trigger"
+}
+trigger 2 'on: [push, pull_request]'
+trigger 2 $'"on":\n  pull_request:\n    branches: [main]\n  push:\n    paths: [src/**]'
+trigger 2 $'on:\n  - push\n  - pull_request'
+trigger 2 $'on:  # events\n  pull_request:\n\n    types: [opened]'
+trigger 0 'on: pull_request_target'
+trigger 0 $'on:\n  pull_request:\n    paths-ignore: [docs/**]'
+trigger 0 'on: {pull_request: {paths: [src/**]}}'
+trigger 0 $'on: push\n# pull_request'
+
+# Spec: of several runs of one workflow on the head, the latest counts.
+fresh latest
+runs '[["ci.yml", "completed", "failure"], ["ci.yml", "completed", "success"]]'
+close latest 0
+fresh latest-failed
+runs '[["ci.yml", "completed", "success"], ["ci.yml", "completed", "failure"]]'
+close latest-failed 6
+
+fresh workflow-unreadable
+rm -f "$GH_STUB_DIR/api/repos/$repo/contents/.github/workflows/ci.yml.json"
+close workflow-unreadable 3
+says "workflow unreadable" "cannot read .github/workflows/ci.yml on $head"
+not_called "workflow unreadable: no merge" "$merge_call"
+
 fresh body-missing "pr-body: Fixes the example"
 close body-missing 5
 says "pr-body missing" "1 deferred criteria"
@@ -214,13 +292,15 @@ commented private-path failed deferred-unmet
 
 fresh check-missing "check: e2e"
 close check-missing 5
-grep -qF '"check: e2e": no successful check run of that name' <<<"$(comment)" || fail "check missing: line not named: $(comment)"
+grep -qF '"check: e2e": no successful job of that name in the workflow runs' <<<"$(comment)" \
+  || fail "check missing: line not named: $(comment)"
 not_called "check missing: no merge" "$merge_call"
 
 fresh check-skipped "check: e2e"
-checks '[["test", "completed", "success"], ["e2e", "completed", "skipped"]]'
+run_jobs 1 '[["test", "success"], ["e2e", "skipped"]]'
 close check-skipped 5
-grep -qF '"check: e2e": no successful check run of that name' <<<"$(comment)" || fail "check skipped: line not named: $(comment)"
+grep -qF '"check: e2e": no successful job of that name in the workflow runs' <<<"$(comment)" \
+  || fail "check skipped: line not named: $(comment)"
 
 fresh neither "The PR body links the issue."
 close neither 5
@@ -228,12 +308,12 @@ grep -qF '"The PR body links the issue.": neither check: <name> nor pr-body: <te
   || fail "neither form: line not named: $(comment)"
 not_called "neither form: no merge" "$merge_call"
 
-fresh check-no-ci "check: external"
+fresh check-no-ci "check: test"
 rm -f "$GH_STUB_DIR/api/repos/$repo/contents/.github/workflows.json"
 : >"$GH_STUB_DIR/api/repos/$repo/contents/.github/workflows.404"
-checks '[["external", "completed", "success"]]'
-close check-no-ci 0
-called "check without CI: check runs read for the criterion" "check-runs"
+runs '[]'
+close check-no-ci 5
+called "check without CI: the workflow runs read for the criterion" "$runs_call"
 
 # AC: a merge-gate refusal ends with the failed verdict, the run's round and its class.
 revised=1 fresh gate-refused
@@ -260,7 +340,7 @@ rm -f "$GH_STUB_DIR/api/repos/$repo/contents/.github/workflows.json"
 : >"$GH_STUB_DIR/api/repos/$repo/contents/.github/workflows.500"
 close listing-error 3
 says "listing error" "cannot list .github/workflows on $head"
-not_called "listing error: no check runs read" "check-runs"
+not_called "listing error: no workflow runs read" "actions/runs"
 not_called "listing error: no merge" "$merge_call"
 commented listing-error failed ci-unreadable
 

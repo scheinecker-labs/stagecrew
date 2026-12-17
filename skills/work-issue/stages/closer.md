@@ -53,16 +53,18 @@ APPROVE; the parent runs it and records its verdict. No model is dispatched for 
 
 ## CI
 
-Every check run on the head counts. A repository without a workflow in `.github/workflows/` has
-no CI, and the closer goes straight on. Otherwise it reads the check runs every `STAGECREW_POLL_S`
-seconds (30 by default) for at most `ci_poll_cap_min` minutes (30 by default). A check that
-concluded `success`, `neutral` or `skipped` passes; any other conclusion fails.
+CI is read from the Actions workflow runs of the head; of several runs of one workflow, the latest
+counts. A repository without a workflow in `.github/workflows/` has no CI, and the closer goes
+straight on. Otherwise it reads the runs every `STAGECREW_POLL_S` seconds (30 by default) for at
+most `ci_poll_cap_min` minutes (30 by default), until every workflow whose `on:` names
+`pull_request` without a `paths` or `paths-ignore` filter has a run and every run is completed. A
+run that concluded `success`, `neutral` or `skipped` passes; any other conclusion fails.
 
 ## Deferred criteria
 
 The Critic's deferred lines, kept in `run.json`, each take one of two forms:
 
-- `check: <name>` holds when a check run of that name on the head concluded `success`;
+- `check: <name>` holds when a job of that name in a workflow run of the head concluded `success`;
 - `pr-body: <text>` holds when the PR body contains `<text>` literally.
 
 Any other line, and any line that does not hold, is named in the comment.
@@ -72,11 +74,11 @@ Any other line, and any line that does not hold, is named in the comment.
 | Exit | Verdict | Meaning | Reaction |
 |---|---|---|---|
 | 0 | `merged` | Merged and cleaned up, `<tmp_dir>` removed | The loop is done; nothing is recorded. |
-| 2 | `failed` | A check still in progress at the cap | Resumable: the PR stays open; run the closer again later. |
+| 2 | `failed` | A workflow without a run, or a run not completed, at the cap | Resumable: the PR stays open; run the closer again later. |
 | 3 | `failed` | Unavailable: bad input, a failed read, the merge call failed (the cause ends with gh's first stderr line that is not a hint, else its last), or a step after the merge failed | Read the cause; when the merge happened, finish the failed steps by hand. |
 | 4 | `failed` | The merge gate refused on both paths | The owner adds the approval label after the last push, or a new Critic APPROVE names the PR head, then the closer runs again. |
 | 5 | `failed` | A deferred criterion does not hold | Fix the PR body or the check, or ask the owner; the comment names each line. |
-| 6 | `ci-failed` | A check failed | Not resumable: the verdict routes to `revise`, a new Implementer round within the revise cap. |
+| 6 | `ci-failed` | A workflow run failed | Not resumable: the verdict routes to `revise`, a new Implementer round within the revise cap. |
 
 Exits 2, 4, 5 and 6 make no merge call. Until the merge, the closer keeps the claim and the
 worktree, so the run can run it again or go back to the Implementer. A run that stops releases
