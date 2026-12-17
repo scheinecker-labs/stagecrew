@@ -12,7 +12,6 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failures=0
 issue=5
-max_brief_bytes=5760
 sets=(--set slug=example/project --set branch=feature/parser-5 --set worktree=/tmp/example-worktree
   --set run_file=/tmp/example-run.json --set config_file=/tmp/example-config.json)
 
@@ -47,7 +46,6 @@ new_run() {
 new_run repo "$root/stagecrew.json"
 for stage in validator implementer tester critic; do
   brief=$root/skills/work-issue/stages/$stage.md
-  [ "$(wc -c <"$brief")" -le "$max_brief_bytes" ] || fail "$stage: brief over $max_brief_bytes bytes"
   grep -q 'Only a safety or permission refusal stops you' "$brief" || fail "$stage: no refusal rule"
   grep -q 'never with `sleep`' "$brief" || fail "$stage: no rule against sleep"
   run "$stage: render" 0 "$render" --stage "$stage" --run "$work/repo/run.json" --config "$work/repo/config.json" \

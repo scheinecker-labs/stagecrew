@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Usage: tests/gates/brief-size <max-bytes>
+# Prints <file>: <bytes> for each stage brief in skills/work-issue/stages/ larger than <max-bytes>.
+# Exit: 0 none, 1 one or more, 2 usage or no stages directory.
+set -euo pipefail
+stages_dir=skills/work-issue/stages
+usage() { echo "usage: brief-size <max-bytes>" >&2; exit 2; }
+[ "$#" -eq 1 ] && [[ $1 =~ ^[0-9]+$ ]] || usage
+[ -d "$stages_dir" ] || usage
+max_bytes=$((10#$1))
+fail=0
+for file in "$stages_dir"/*.md; do
+  [ -f "$file" ] || continue
+  bytes=$(($(wc -c <"$file")))
+  if [ "$bytes" -gt "$max_bytes" ]; then
+    echo "$file: $bytes"
+    fail=1
+  fi
+done
+exit "$fail"
