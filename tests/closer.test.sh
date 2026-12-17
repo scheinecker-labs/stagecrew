@@ -41,6 +41,8 @@ warning_hint='warning: an earlier line'
 max_doc_bytes=5120
 pr_workflow=$'on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest'
 runs_call="^api --paginate repos/$repo/actions/runs\\?head_sha=$head\$"
+# The merge gate's label path makes the same call once to date the last push.
+gate_runs_reads=1
 
 fail() { echo "not ok: $*"; failures=$((failures + 1)); }
 
@@ -93,9 +95,11 @@ workflow() {
 }
 
 # Usage: runs <json-array of [file, status, conclusion]> [next]; the workflow runs on the head, the
-# n-th with id n, or the ones served from the second read on.
+# n-th with id n, or the ones served from the second read on. Each is created before the label is
+# added, so the merge gate's label path dates the last push from the same fixture.
 runs() {
-  jq -n --argjson r "$1" '{total_count: ($r | length), workflow_runs: ($r | to_entries | map({id: (.key + 1),
+  jq -n --argjson r "$1" --arg h "$head" '{total_count: ($r | length), workflow_runs: ($r | to_entries | map({id: (.key + 1),
+    head_sha: $h, created_at: "2026-12-01T10:00:00Z",
     path: ".github/workflows/\(.value[0])", status: .value[1], conclusion: .value[2]}))}' \
     >"$GH_STUB_DIR/api/repos/$repo/actions/runs${2:+.$2}.json"
 }
@@ -123,7 +127,6 @@ fresh() {
     --arg repo "$repo" '{number: $n, state: "open", title: "feat: example", body: $b, labels: [{name: $l}],
       head: {sha: $h, ref: $r, repo: {full_name: $repo}}}' \
     >"$api/pulls/$pr.json"
-  jq -n '{check_suites: [{created_at: "2026-12-01T10:00:00Z"}]}' >"$api/commits/$head/check-suites.json"
   jq -n --arg l "$label" '[{event: "labeled", label: {name: $l}, actor: {login: "owner"}, created_at: "2026-12-01T11:00:00Z"}]' \
     >"$api/issues/$pr/timeline.json"
   jq -n '{role_name: "admin"}' >"$api/collaborators/owner/permission.json"
@@ -180,11 +183,12 @@ merge_line=$(calls | grep -nE "$merge_call" | head -1 | cut -d: -f1)
 [ -n "$gate_line" ] && [ -n "$merge_line" ] && [ "$gate_line" -lt "$merge_line" ] || fail "merged: the merge gate did not run before the merge"
 
 fresh no-workflows
-rm -f "$GH_STUB_DIR/api/repos/$repo/contents/.github/workflows.json" "$GH_STUB_DIR/api/repos/$repo/actions/runs.json"
+rm -f "$GH_STUB_DIR/api/repos/$repo/contents/.github/workflows.json"
 : >"$GH_STUB_DIR/api/repos/$repo/contents/.github/workflows.404"
 close no-workflows 0
 expect "no workflows: merged" .verdict '"merged"'
-not_called "no workflows: no wait for CI" "actions/runs"
+[ "$(calls | grep -cE "$runs_call")" -eq "$gate_runs_reads" ] \
+  || fail "no workflows: no wait for CI: the workflow runs read beyond the merge gate: $(calls)"
 called "no workflows: the merge gate ran" "issues/$pr/timeline"
 
 fresh pending
@@ -225,7 +229,7 @@ runs '[["ci.yml", "completed", "success"]]'
 runs '[["ci.yml", "completed", "success"], ["e2e.yml", "completed", "success"]]' next
 jq '.standards.ci_poll_cap_min = 1' "$work/config.json" >"$work/one-minute.json"
 STAGECREW_POLL_S=1 close poll 0 "$work/one-minute.json"
-[ "$(calls | grep -cE "$runs_call")" -eq 2 ] || fail "poll: the workflow runs not read twice: $(calls)"
+[ "$(calls | grep -cE "$runs_call")" -eq $((2 + gate_runs_reads)) ] || fail "poll: the workflow runs not read twice: $(calls)"
 called "poll: merged after CI passed" "$merge_call"
 expect "poll: both runs counted" '.notes | index("CI: 2 workflow runs passed, 2 of 2 workflows waited for") != null' true
 
@@ -235,7 +239,7 @@ fresh not-waited
 workflow docs.yml $'on:\n  pull_request:\n    paths:\n      - docs/**\njobs: {}'
 workflow release.yml $'name: pull_request checks\non:\n  push:\n    branches: [main]\njobs: {}'
 close not-waited 0
-[ "$(calls | grep -cE "$runs_call")" -eq 1 ] || fail "not waited: the workflow runs not read once: $(calls)"
+[ "$(calls | grep -cE "$runs_call")" -eq $((1 + gate_runs_reads)) ] || fail "not waited: the workflow runs not read once: $(calls)"
 expect "not waited: only ci.yml waited for" '.notes | index("CI: 1 workflow runs passed, 1 of 3 workflows waited for") != null' true
 
 # Usage: trigger <want-exit> <on-text>; a workflow file with <on-text> and no run: exit 2 when it is
