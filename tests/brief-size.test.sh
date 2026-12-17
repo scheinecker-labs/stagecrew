@@ -47,5 +47,10 @@ done
 mkdir -p "$work/empty"
 check "no stages directory" 2 "$work/empty" 120
 
+# AC: this repository's briefs hold the limit its stagecrew.json rule names; CI runs no rule checks.
+limit=$(jq -r '.rules[].check | capture("^tests/gates/brief-size (?<n>[0-9]+)$").n' "$root/stagecrew.json")
+if [ -z "$limit" ]; then fail "stagecrew.json names no brief-size rule"
+else check "the repository's own rule" 0 "$root" "$limit"; fi
+
 [ "$failures" -eq 0 ] && echo "brief-size: all passed"
 exit $((failures > 0))
