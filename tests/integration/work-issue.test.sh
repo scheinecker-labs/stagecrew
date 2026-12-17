@@ -104,14 +104,14 @@ fixture() {
   export GH_STUB_DIR=$work/$1/gh
   checkout=$work/$1/checkout
   local api=$GH_STUB_DIR/api/repos/$repo
-  mkdir -p "$api/pulls" "$api/issues/$pr" "$api/commits/$head" "$api/collaborators/owner" "$api/contents/.github"
+  mkdir -p "$api/pulls" "$api/issues/$pr" "$api/commits/$head" "$api/actions" "$api/collaborators/owner" "$api/contents/.github"
   git clone --quiet --branch dev "$work/origin.git" "$checkout"
   jq -n --arg b "$issue_body" '{labels: [], comments: []} + if $b == "" then {} else {body: $b} end' >"$GH_STUB_DIR/issue.json"
   echo '[]' >"$GH_STUB_DIR/prs.json"
   jq -n --argjson n "$pr" --arg h "$head" --arg r "$branch" --arg l "$approve_label" --arg b "Closes #$issue" \
     --arg repo "$repo" '{number: $n, state: "open", title: "feat: entry", body: $b, labels: [{name: $l}],
       head: {sha: $h, ref: $r, repo: {full_name: $repo}}}' >"$api/pulls/$pr.json"
-  jq -n '{check_suites: [{created_at: "2026-12-01T10:00:00Z"}]}' >"$api/commits/$head/check-suites.json"
+  jq -n --arg h "$head" '{total_count: 1, workflow_runs: [{head_sha: $h, created_at: "2026-12-01T10:00:00Z"}]}' >"$api/actions/runs.json"
   jq -n --arg l "$approve_label" '[{event: "labeled", label: {name: $l}, actor: {login: "owner"}, created_at: "2026-12-01T11:00:00Z"}]' \
     >"$api/issues/$pr/timeline.json"
   jq -n '{role_name: "admin"}' >"$api/collaborators/owner/permission.json"

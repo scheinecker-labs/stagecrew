@@ -68,16 +68,19 @@ role() {
   jq -n --arg r "$2" '{permission: "write", role_name: $r}' >"$GH_STUB_DIR/api/repos/$repo/collaborators/$1/permission.json"
 }
 
-# Usage: suites <number> <created-at>...; the check suites of the PR's head, none when no time is given.
-suites() {
-  local dir=$GH_STUB_DIR/api/repos/$repo/commits/$(sha "$1")
+# Usage: runs <number> <created-at>...; the workflow runs of the PR's head, none when no time is given.
+runs() {
+  local dir=$GH_STUB_DIR/api/repos/$repo/actions head
+  head=$(sha "$1")
   shift
   mkdir -p "$dir"
-  jq -n '$ARGS.positional | {total_count: length, check_suites: map({created_at: .})}' --args "$@" >"$dir/check-suites.json"
+  jq -n --arg h "$head" '$ARGS.positional | {total_count: length, workflow_runs: map({head_sha: $h, created_at: .})}' \
+    --args "$@" >"$dir/runs.json"
 }
 
 # Usage: committed <number> <date>; the committer date of the PR's head.
 committed() {
+  mkdir -p "$GH_STUB_DIR/api/repos/$repo/commits"
   jq -n --arg t "$2" '{commit: {committer: {date: $t}}}' >"$GH_STUB_DIR/api/repos/$repo/commits/$(sha "$1").json"
 }
 
@@ -119,24 +122,27 @@ event() { jq -n --arg c "$1" --arg d "$work" '{hook_event_name: "PreToolUse", to
 
 fresh pass
 pr 5 "[\"$label\"]" "$(labeled owner-a "$after")"
-suites 5 "$pushed"
+runs 5 "$pushed"
 role owner-a admin
-run "admin after push" 0 "$gate" "$repo" 5
-expect "admin after push" '[.pass, .actor, .role, .labeled_at, .last_push, .push_source, .head]' \
-  "[true,\"owner-a\",\"admin\",\"$after\",\"$pushed\",\"check suite\",\"$(sha 5)\"]"
+run "AC 1: label after the newest workflow run" 0 "$gate" "$repo" 5
+expect "AC 1: label after the newest workflow run" '[.pass, .actor, .role, .labeled_at, .last_push, .push_source, .head]' \
+  "[true,\"owner-a\",\"admin\",\"$after\",\"$pushed\",\"workflow run\",\"$(sha 5)\"]"
+grep -qx "api --paginate repos/$repo/actions/runs?head_sha=$(sha 5)" "$GH_STUB_DIR/calls" \
+  || fail "AC 1: label after the newest workflow run: the runs of the head were not read: $(<"$GH_STUB_DIR/calls")"
+! grep -q check-suites "$GH_STUB_DIR/calls" || fail "AC 1: label after the newest workflow run: the check suites were read"
 role owner-a maintain
 run "maintain after push" 0 "$gate" "$repo" 5
 expect "maintain after push" .role '"maintain"'
 
 fresh relabeled
 pr 5 "[\"$label\"]" "$(labeled owner-a "$before")" "$(labeled owner-a "$after")"
-suites 5 "$pushed"
+runs 5 "$pushed"
 role owner-a admin
 run "added again after push" 0 "$gate" "$repo" 5
 
 fresh missing
 pr 5 '["bug"]'
-suites 5 "$pushed"
+runs 5 "$pushed"
 run "label missing" 2 "$gate" "$repo" 5
 expect "label missing" '[.pass, .reason]' "[false,\"label $label is missing\"]"
 says "label missing" "label $label is missing"
@@ -144,40 +150,42 @@ says "label missing" "label $label is missing"
 
 fresh stale
 pr 5 "[\"$label\"]" "$(labeled owner-a "$before")"
-suites 5 "$pushed"
+runs 5 "$pushed"
 role owner-a admin
-run "label before the check suite" 2 "$gate" "$repo" 5
-says "label before the check suite" "label $label (added $before) is older than the last push ($pushed, check suite of $(sha 5))"
-expect "label before the check suite" .pass false
+run "AC 1: label before the workflow run" 2 "$gate" "$repo" 5
+says "AC 1: label before the workflow run" "label $label (added $before) is older than the last push ($pushed, workflow run of $(sha 5))"
+expect "AC 1: label before the workflow run" '[.pass, .reason]' \
+  "[false,\"label $label (added $before) is older than the last push ($pushed, workflow run of $(sha 5))\"]"
 
-fresh newest-suite
+fresh newest-run
 pr 5 "[\"$label\"]" "$(labeled owner-a "$pushed")"
-suites 5 "$before" "$after"
+runs 5 "$before" "$after"
 role owner-a admin
-run "label before the newest check suite" 2 "$gate" "$repo" 5
-says "label before the newest check suite" "is older than the last push ($after, check suite"
+run "label before the newest workflow run" 2 "$gate" "$repo" 5
+says "label before the newest workflow run" "is older than the last push ($after, workflow run"
 
 fresh same-second
 pr 5 "[\"$label\"]" "$(labeled owner-a "$pushed")"
-suites 5 "$pushed"
+runs 5 "$pushed"
 role owner-a admin
 run "label at the push time" 2 "$gate" "$repo" 5
 says "label at the push time" "is older than the last push"
 
-fresh no-suite
+fresh no-run
 pr 5 "[\"$label\"]" "$(labeled owner-a "$after")"
-suites 5
+runs 5
 committed 5 "$pushed"
 role owner-a admin
-run "no check suite, label after the commit" 0 "$gate" "$repo" 5
-expect "no check suite, label after the commit" '[.last_push, .push_source]' "[\"$pushed\",\"committer date\"]"
+run "AC 1: no workflow run, label after the committer date" 0 "$gate" "$repo" 5
+expect "AC 1: no workflow run, label after the committer date" '[.pass, .last_push, .push_source]' \
+  "[true,\"$pushed\",\"committer date\"]"
 pr 5 "[\"$label\"]" "$(labeled owner-a "$before")"
-run "no check suite, label before the commit" 2 "$gate" "$repo" 5
-says "no check suite, label before the commit" "older than the last push ($pushed, committer date of $(sha 5))"
+run "no workflow run, label before the commit" 2 "$gate" "$repo" 5
+says "no workflow run, label before the commit" "older than the last push ($pushed, committer date of $(sha 5))"
 
 fresh writer
 pr 5 "[\"$label\"]" "$(labeled dev-b "$after")"
-suites 5 "$pushed"
+runs 5 "$pushed"
 role dev-b write
 run "actor with write" 2 "$gate" "$repo" 5
 says "actor with write" "dev-b added label $label with role write, not one of admin, maintain"
@@ -188,33 +196,38 @@ run "PR read fails" 3 "$gate" "$repo" 5
 says "PR read fails" "cannot read the labels and the head of PR 5"
 [ -z "$out" ] || fail "PR read fails: stdout is $out"
 
-fresh no-suites
+fresh no-runs
 pr 5 "[\"$label\"]" "$(labeled owner-a "$after")"
-run "check suite read fails" 3 "$gate" "$repo" 5
-says "check suite read fails" "cannot read the check suites of $(sha 5)"
+run "workflow run read fails" 3 "$gate" "$repo" 5
+says "workflow run read fails" "cannot read the workflow runs of $(sha 5)"
+runs 5 "$pushed"
+: >"$GH_STUB_DIR/api/repos/$repo/actions/runs.403"
+run "workflow run read forbidden" 3 "$gate" "$repo" 5
+says "workflow run read forbidden" "cannot read the workflow runs of $(sha 5)"
+[ -z "$out" ] || fail "workflow run read forbidden: stdout is $out"
 
 fresh no-commit
 pr 5 "[\"$label\"]" "$(labeled owner-a "$after")"
-suites 5
+runs 5
 run "commit read fails" 3 "$gate" "$repo" 5
 says "commit read fails" "cannot read the committer date of $(sha 5)"
 
 fresh no-timeline
 pr 5 "[\"$label\"]"
-suites 5 "$pushed"
+runs 5 "$pushed"
 rm -f "$GH_STUB_DIR/api/repos/$repo/issues/5/timeline.json"
 run "timeline read fails" 3 "$gate" "$repo" 5
 says "timeline read fails" "from the timeline of PR 5"
 
 fresh no-event
 pr 5 "[\"$label\"]"
-suites 5 "$pushed"
+runs 5 "$pushed"
 run "no labeled event" 3 "$gate" "$repo" 5
 says "no labeled event" "cannot read the add of label $label"
 
 fresh no-permission
 pr 5 "[\"$label\"]" "$(labeled owner-a "$after")"
-suites 5 "$pushed"
+runs 5 "$pushed"
 run "permission read fails" 3 "$gate" "$repo" 5
 says "permission read fails" "cannot read the permission of owner-a"
 
@@ -234,13 +247,13 @@ run "loop: admin APPROVE of the head" 0 "$gate" "$repo" 8
 expect "loop: admin APPROVE of the head" '[.pass, .path, .issue, .actor, .role, .comment_at, .head]' \
   "[true,\"loop\",7,\"owner-a\",\"admin\",\"$after\",\"$head8\"]"
 expect "loop: admin APPROVE of the head" '[has("labeled_at"), has("last_push")]' '[false,false]'
-! grep -q check-suites "$GH_STUB_DIR/calls" || fail "loop: admin APPROVE of the head: the check suites were read"
+! grep -q actions/runs "$GH_STUB_DIR/calls" || fail "loop: admin APPROVE of the head: the workflow runs were read"
 role owner-a maintain
 run "loop: maintain APPROVE of the head" 0 "$gate" "$repo" 8
 expect "loop: maintain APPROVE of the head" .role '"maintain"'
-# A check suite created after the APPROVE, as opening the PR creates one, does not matter.
-suites 8 "$later"
-run "loop: check suite after the APPROVE" 0 "$gate" "$repo" 8
+# A workflow run created after the APPROVE, as opening the PR starts one, does not matter.
+runs 8 "$later"
+run "loop: workflow run after the APPROVE" 0 "$gate" "$repo" 8
 
 fresh loop-revise
 pr 8 '[]'
@@ -338,7 +351,7 @@ says "loop: author not a login" "loop: the author of the critic APPROVE on issue
 fresh both
 pr 8 "[\"$label\"]" "$(labeled owner-a "$after")"
 body 8 "$closes"
-suites 8 "$pushed"
+runs 8 "$pushed"
 comments 7 "$(comment "$approve" owner-a "$before" "$head8")"
 role owner-a admin
 run "both: label passes first" 0 "$gate" "$repo" 8
@@ -353,7 +366,7 @@ expect "both: stale label, loop passes" '[.path, .comment_at]' "[\"loop\",\"$bef
 fresh hook
 pr 6 '[]'
 pr 5 "[\"$label\"]" "$(labeled owner-a "$after")"
-suites 5 "$pushed"
+runs 5 "$pushed"
 role owner-a admin
 
 event "git status && ls"
