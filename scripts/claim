@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Usage: scripts/claim acquire <repo> <issue> --agent-id <id>
 #        scripts/claim release <repo> <issue> --agent-id <id> --reason <text>
-#        scripts/claim resume-route <repo> <issue>
+#        scripts/claim resume-route <repo> <issue> [--config <config.json>]
 # A claim is a "## [claim] <id>" comment, live until a later "## [claim:released] <id>"; of several
 # live claims the earliest holds the issue. Each subcommand prints one JSON object.
 # resume-route reads the latest "## [stage:critic]" comment for the one open PR that closes the issue:
 #   merge for APPROVE with a line "head-sha: <sha>" (the first counts) naming the PR head; critic for
 #   APPROVE without that line or naming another commit, and for REVISE; stop otherwise or for several PRs.
+#   With --config, a scripts/config-check output whose standards carry a visual block, merge becomes critic.
 # Exit: 0 done (acquired, released or nothing to release, a route printed); 2 refused, the reason
-#   in the JSON and on stderr; 3 unavailable (usage, gh or jq missing, a failed gh call), one line
-#   on stderr only.
+#   in the JSON and on stderr; 3 unavailable (usage, gh or jq missing, a failed gh call, an unreadable
+#   --config file), one line on stderr only.
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 fields=$here/../skills/work-issue/config-fields.json
@@ -22,15 +23,16 @@ head_key=head-sha
 open_pr_limit=1000
 
 unavailable() { echo "claim: unavailable: $1" >&2; exit 3; }
-usage="usage: claim acquire|release|resume-route <repo> <issue> [--agent-id <id>] [--reason <text>]"
+usage="usage: claim acquire|release|resume-route <repo> <issue> [--agent-id <id>] [--reason <text>] [--config <config.json>]"
 [ "$#" -ge 3 ] || unavailable "$usage"
 sub=$1 slug=$2 issue=$3
 shift 3
-agent_id='' reason=''
+agent_id='' reason='' config=''
 while [ "$#" -gt 0 ]; do
   case $1 in
     --agent-id) [ "$#" -ge 2 ] || unavailable "$usage"; agent_id=$2; shift 2 ;;
     --reason) [ "$#" -ge 2 ] || unavailable "$usage"; reason=$2; shift 2 ;;
+    --config) [ "$#" -ge 2 ] || unavailable "$usage"; config=$2; shift 2 ;;
     *) unavailable "unknown argument: $1" ;;
   esac
 done
@@ -119,6 +121,10 @@ if [ "$sub" = release ]; then
   exit 0
 fi
 
+visual=false
+if [ -n "$config" ]; then
+  visual=$(jq -r '.standards.visual != null' "$config" 2>/dev/null) || unavailable "unreadable config: $config"
+fi
 read_prs
 [ "$prs" != '[]' ] || refused "$(jq -nc '{route: null, prs: [], pr: null, reason: "no open PR closes the issue"}')"
 # Usage: route <route> <reason>; prints the route for the open PRs and exits 0.
@@ -145,4 +151,6 @@ esac
 head=$(gh api "repos/$slug/pulls/$pr" 2>/dev/null | jq -er '.head.sha | strings' 2>/dev/null) \
   || unavailable "cannot read the head of PR $pr"
 [ "$reviewed" = "$head" ] || route critic "the latest Critic $approve_verdict names $head_key $reviewed, not the PR head $head"
+# The merge route replays no visual verdict, so the visual stage and the Critic run again.
+[ "$visual" != true ] || route critic "visual stage configured"
 route merge "the latest Critic verdict is $approve_verdict for the PR head $head"

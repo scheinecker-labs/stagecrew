@@ -111,6 +111,22 @@ echo "[{\"number\": $pr, \"body\": \"Closes #$issue\"}, {\"number\": 42, \"body\
 run "resume-route two PRs" 0 "$claim" resume-route "$repo" "$issue"
 expect "resume-route two PRs" '[.route, .prs, .pr]' "[\"stop\",[$pr,42],null]"
 
+echo '{"standards": {"visual": {"start": "npm start", "url": "http://localhost:3000", "pages": ["/"]}}}' \
+  >"$work/visual.json"
+echo '{"standards": {"revise_cap": 3}}' >"$work/plain.json"
+route_fixture route-visual "$approve_head"
+run "resume-route APPROVE of the PR head, config with visual" 0 \
+  "$claim" resume-route "$repo" "$issue" --config "$work/visual.json"
+expect "resume-route APPROVE of the PR head, config with visual" '[.route, .pr, .reason]' \
+  "[\"critic\",$pr,\"visual stage configured\"]"
+run "resume-route APPROVE of the PR head, config without visual" 0 \
+  "$claim" resume-route "$repo" "$issue" --config "$work/plain.json"
+expect "resume-route APPROVE of the PR head, config without visual" '[.route, .pr]' "[\"merge\",$pr]"
+run "resume-route APPROVE of the PR head, without --config" 0 "$claim" resume-route "$repo" "$issue"
+expect "resume-route APPROVE of the PR head, without --config" '[.route, .pr]' "[\"merge\",$pr]"
+run "resume-route unreadable config" 3 "$claim" resume-route "$repo" "$issue" --config "$work/missing.json"
+[ -z "$out" ] || fail "resume-route unreadable config: stdout not empty: $out"
+
 route_fixture route-revise "$approve_head" "## [stage:critic] REVISE"
 run "resume-route latest REVISE" 0 "$claim" resume-route "$repo" "$issue"
 expect "resume-route latest REVISE" '[.route, .pr]' "[\"critic\",$pr]"
