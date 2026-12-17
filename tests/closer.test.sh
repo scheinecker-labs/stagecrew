@@ -40,6 +40,8 @@ to_hint='To get past the policy, ask a maintainer'
 warning_hint='warning: an earlier line'
 max_doc_bytes=5120
 pr_workflow=$'on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest'
+pr_event=pull_request
+no_pr_run="(no $pr_event run)"
 runs_call="^api --paginate repos/$repo/actions/runs\\?head_sha=$head\$"
 # The merge gate's label path makes the same call once to date the last push.
 gate_runs_reads=1
@@ -94,12 +96,13 @@ workflow() {
   jq -n --arg c "$(printf '%s\n' "$2" | base64)" '{encoding: "base64", content: $c}' >"$dir/workflows/$1.json"
 }
 
-# Usage: runs <json-array of [file, status, conclusion]> [next]; the workflow runs on the head, the
-# n-th with id n, or the ones served from the second read on. Each is created before the label is
-# added, so the merge gate's label path dates the last push from the same fixture.
+# Usage: runs <json-array of [file, status, conclusion, event]> [next]; the workflow runs on the head,
+# the n-th with id n and the event $pr_event unless given, or the ones served from the second read
+# on. Each is created before the label is added, so the merge gate's label path dates the last push
+# from the same fixture.
 runs() {
-  jq -n --argjson r "$1" --arg h "$head" '{total_count: ($r | length), workflow_runs: ($r | to_entries | map({id: (.key + 1),
-    head_sha: $h, created_at: "2026-12-01T10:00:00Z",
+  jq -n --argjson r "$1" --arg h "$head" --arg e "$pr_event" '{total_count: ($r | length), workflow_runs: ($r | to_entries | map({id: (.key + 1),
+    head_sha: $h, created_at: "2026-12-01T10:00:00Z", event: (.value[3] // $e),
     path: ".github/workflows/\(.value[0])", status: .value[1], conclusion: .value[2]}))}' \
     >"$GH_STUB_DIR/api/repos/$repo/actions/runs${2:+.$2}.json"
 }
@@ -207,9 +210,35 @@ commented pending failed ci-pending
 fresh no-run-yet
 workflow e2e.yml "$pr_workflow"
 close no-run-yet 2
-says "never a run: names the workflow file" "CI pending at the cap of 30 min: .github/workflows/e2e.yml (no run)"
+says "never a run: names the workflow file" "CI pending at the cap of 30 min: .github/workflows/e2e.yml $no_pr_run"
 not_called "never a run: no merge" "$merge_call"
 commented no-run-yet failed ci-pending
+
+# AC: an expected workflow with a completed push run and no pull_request run: the closer waits, and
+# at the cap exits 2 naming (no pull_request run).
+fresh push-only
+runs '[["ci.yml", "completed", "success", "push"]]'
+close push-only 2
+says "push only: waits for the pull_request run" "CI pending at the cap of 30 min: .github/workflows/ci.yml $no_pr_run"
+not_called "push only: no merge" "$merge_call"
+commented push-only failed ci-pending
+
+# AC: the same, the pull_request run appearing on a later poll: the closer merges.
+fresh push-then-pr
+runs '[["ci.yml", "completed", "success", "push"]]'
+runs "[[\"ci.yml\", \"completed\", \"success\", \"push\"], [\"ci.yml\", \"completed\", \"success\", \"$pr_event\"]]" next
+jq '.standards.ci_poll_cap_min = 1' "$work/config.json" >"$work/one-minute.json"
+STAGECREW_POLL_S=1 close push-then-pr 0 "$work/one-minute.json"
+[ "$(calls | grep -cE "$runs_call")" -eq $((2 + gate_runs_reads)) ] || fail "push then pr: the workflow runs not read twice: $(calls)"
+called "push then pr: merged after the pull_request run" "$merge_call"
+
+# AC: a failed push run ends the closer as a CI failure, even beside a passing pull_request run.
+fresh push-failed
+runs '[["ci.yml", "completed", "failure", "push"], ["ci.yml", "completed", "success"]]'
+close push-failed 6
+expect "push failed" '[.verdict, .exit]' '["ci-failed",6]'
+says "push failed: names the workflow file" ".github/workflows/ci.yml (failure)"
+not_called "push failed: no merge" "$merge_call"
 
 # AC: a failed run ends the closer as a CI failure.
 fresh ci-failed
@@ -227,7 +256,6 @@ fresh poll
 workflow e2e.yml "$pr_workflow"
 runs '[["ci.yml", "completed", "success"]]'
 runs '[["ci.yml", "completed", "success"], ["e2e.yml", "completed", "success"]]' next
-jq '.standards.ci_poll_cap_min = 1' "$work/config.json" >"$work/one-minute.json"
 STAGECREW_POLL_S=1 close poll 0 "$work/one-minute.json"
 [ "$(calls | grep -cE "$runs_call")" -eq $((2 + gate_runs_reads)) ] || fail "poll: the workflow runs not read twice: $(calls)"
 called "poll: merged after CI passed" "$merge_call"
