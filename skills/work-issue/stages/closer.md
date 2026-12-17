@@ -54,11 +54,12 @@ APPROVE; the parent runs it and records its verdict. No model is dispatched for 
 ## CI
 
 CI is read from the Actions workflow runs of the head; of several runs of one workflow, the latest
-counts. A repository without a workflow in `.github/workflows/` has no CI, and the closer goes
-straight on. Otherwise it reads the runs every `STAGECREW_POLL_S` seconds (30 by default) for at
-most `ci_poll_cap_min` minutes (30 by default), until every workflow whose `on:` names
-`pull_request` without a `paths` or `paths-ignore` filter has a run and every run is completed. A
-run that concluded `success`, `neutral` or `skipped` passes; any other conclusion fails.
+per workflow file and event counts. A repository without a workflow in `.github/workflows/` has no
+CI, and the closer goes straight on. Otherwise it reads the runs every `STAGECREW_POLL_S` seconds
+(30 by default) for at most `ci_poll_cap_min` minutes (30 by default), until every workflow whose
+`on:` names `pull_request` without a `paths` or `paths-ignore` filter has a completed
+`pull_request` run and every run is completed. A run that concluded `success`, `neutral` or
+`skipped` passes; a completed run of any trigger with another conclusion fails at once.
 
 ## Deferred criteria
 
