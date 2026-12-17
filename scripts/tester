@@ -17,7 +17,8 @@
 #   A rule with check "none" runs on neither ref; the comment lists it with its reason.
 # Count: the tests a layer run executed, from its stdout and stderr, by the first of count_rules
 #   with a matching line: "sum" adds the numbers before "passed" and "failed" on the last matching
-#   line, "lines" counts the matching lines. No match: null, reported as unknown, not a FAIL.
+#   line, "total" adds the numbers after "total:", in any case, over all matching lines, "lines"
+#   counts the matching lines. No match: null, reported as unknown, not a FAIL.
 # Machine criteria: the issue's body, author and last editor come from one gh api graphql call, the
 #   role of each login from gh api repos/<slug>/collaborators/<login>/permission. When all have one
 #   of permitted_roles, each machine: criterion (by scripts/spec-check) runs once in <repo-path>, a
@@ -96,8 +97,11 @@ issue_query='query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { body author { login } editor { login } } } }'
 machine_line='^- \[[ x]\] machine:[[:space:]]*`([^`]+)`[[:space:]]*→[[:space:]]*(exit ([0-9]+)|(prints|contains) `([^`]+)`)[[:space:]]*$'
 invocation_classes="{\"$timeout_exit\": \"timeout\", \"$not_executable_exit\": \"not-executable\", \"$not_found_exit\": \"not-found\"}"
-# In order: this repository's tests/run, jest and vitest, pytest, go test -v, TAP.
-count_rules='[{"line": "^tests: [0-9]+ passed, [0-9]+ failed$", "count": "sum"},
+# In order: dotnet test with VSTest (one summary per test project) and with Microsoft.Testing.Platform,
+# this repository's tests/run, jest and vitest, pytest, go test -v, TAP.
+count_rules='[{"line": "^\\s*(Passed|Failed)!\\s+-\\s+Failed:\\s+[0-9]+, Passed:\\s+[0-9]+, Skipped:\\s+[0-9]+, Total:\\s+[0-9]+", "count": "total"},
+  {"line": "^\\s*total:\\s+[0-9]+\\s*$", "count": "total"},
+  {"line": "^tests: [0-9]+ passed, [0-9]+ failed$", "count": "sum"},
   {"line": "^\\s*Tests:?\\s", "count": "sum"},
   {"line": "^=+ .*[0-9]+ (passed|failed).* in [0-9.]+s", "count": "sum"},
   {"line": "^\\s*--- (PASS|FAIL):", "count": "lines"},
@@ -136,9 +140,12 @@ both() {
 count() {
   jq -Rs --argjson rules "$count_rules" '
     def passed_failed: [match("([0-9]+) (passed|failed)"; "g").captures[0].string | tonumber] | add // 0;
+    def total: match("total:\\s*([0-9]+)"; "i").captures[0].string | tonumber;
     split("\n") as $lines
     | first(($rules[] | . as $r | [$lines[] | select(test($r.line))] | select(length > 0)
-        | if $r.count == "sum" then last | passed_failed else length end), null)' "$1"
+        | if $r.count == "sum" then last | passed_failed
+          elif $r.count == "total" then map(total) | add
+          else length end), null)' "$1"
 }
 
 results='[]'

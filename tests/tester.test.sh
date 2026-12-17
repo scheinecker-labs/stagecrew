@@ -396,21 +396,28 @@ expect "unassigned file: every layer ran" '[.revert_check.unassigned, [.layers[]
   '[["tests/value.test.sh"],[[true,1],[true,0]]]'
 
 # One layer per count rule, each printing a canned runner output; the last matching line counts,
-# and tests/run's rule decides over the TAP line in the same output.
+# and tests/run's rule decides over the TAP line in the same output. dotnet test's summaries are
+# added over all test projects instead.
 base_repo formats "$passing"
+write formats out/vstest.txt \
+  'Passed!  - Failed:     0, Passed:    12, Skipped:     0, Total:    12, Duration: 41 ms - App.Tests.dll (net8.0)' \
+  'Failed!  - Failed:     1, Passed:     4, Skipped:     0, Total:     5, Duration: 9 ms - Lib.Tests.dll (net8.0)'
+write formats out/mtp.txt 'Test run summary: Passed! - bin/Debug/net8.0/App.Tests.dll (net8.0|x64)' \
+  '  total: 9' '  failed: 0' '  succeeded: 9' '  skipped: 0' '  duration: 1s 204ms'
 write formats out/run.txt 'tests: 9 passed, 0 failed' 'ok 1' 'tests: 3 passed, 1 failed'
 write formats out/jest.txt 'Tests:       1 failed, 2 passed, 3 total'
 write formats out/vitest.txt '      Tests  4 passed (4)'
 write formats out/pytest.txt '===== 5 passed, 2 failed in 0.12s ====='
 write formats out/go.txt '=== RUN   TestA' '--- PASS: TestA (0.00s)' '    --- FAIL: TestB/sub (0.00s)' '--- FAIL: TestB (0.00s)'
 write formats out/tap.txt '1..3' 'ok 1' 'not ok 2' 'ok 3 - last'
-jq '.test_layers = ([("run", "jest", "vitest", "pytest", "go", "tap") | {name: ., command: "cat out/\(.).txt"}])' \
+jq '.test_layers = ([("run", "jest", "vitest", "pytest", "go", "tap", "vstest", "mtp") | {name: ., command: "cat out/\(.).txt"}])' \
   "$work/formats/repo/stagecrew.json" >"$work/formats/layers.json"
 mv -f "$work/formats/layers.json" "$work/formats/repo/stagecrew.json"
 on_branch formats
 finish formats
 tester_on formats 0
-expect "count rules" '[.layers[] | [.base_count, .branch_count]]' '[[4,4],[3,3],[4,4],[7,7],[3,3],[3,3]]'
+expect "count rules, dotnet test's VSTest 12 + 5 and Microsoft.Testing.Platform 9" \
+  '[.layers[] | [.base_count, .branch_count]]' '[[4,4],[3,3],[4,4],[7,7],[3,3],[3,3],[17,17],[9,9]]'
 
 # The same fixture with the implicit smoke layer and with it declared: outputs equal but for seconds.
 for name in implicit explicit; do
