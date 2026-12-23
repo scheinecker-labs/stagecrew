@@ -114,7 +114,7 @@ fixture() {
   jq -n --arg h "$head" '{total_count: 1, workflow_runs: [{head_sha: $h, created_at: "2026-12-01T10:00:00Z"}]}' >"$api/actions/runs.json"
   jq -n --arg l "$approve_label" '[{event: "labeled", label: {name: $l}, actor: {login: "owner"}, created_at: "2026-12-01T11:00:00Z"}]' \
     >"$api/issues/$pr/timeline.json"
-  jq -n '{role_name: "admin"}' >"$api/collaborators/owner/permission.json"
+  jq -n '{role_name: "admin", user: {login: "owner", permissions: {push: true}}}' >"$api/collaborators/owner/permission.json"
   : >"$api/contents/.github/workflows.404"
 }
 

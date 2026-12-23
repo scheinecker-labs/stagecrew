@@ -493,9 +493,16 @@ comment | grep -A1 -xF 'FAIL rule "Gate | kept": pass on base, exit 1 on the bra
   | grep -qxF 'recurrence: tester/rule-fails' || fail "rule fails on the branch: finding and recurrence lines: $(comment)"
 recurrence rule-broken
 
-# Usage: criteria_fixture <name> <author-role> <editor-role> <criterion>...; a fixture passing on base
-# and branch whose stub issue has the criteria from line 3 of its body, an author with <author-role>
-# and a last editor with <editor-role>, none when empty.
+# Usage: permission_fixture <file> <role>:<push>; the permission response GitHub gives for a login:
+# its role name and whether it may push; <push> "none" leaves out .user.permissions.
+permission_fixture() {
+  jq -n --arg r "${2%:*}" --arg p "${2##*:}" '{role_name: $r, user: {login: "login"}}
+    | if $p == "none" then . else .user.permissions = {push: ($p == "true")} end' >"$1"
+}
+
+# Usage: criteria_fixture <name> <author> <editor> <criterion>...; a fixture passing on base and branch
+# whose stub issue has the criteria from line 3 of its body, an author with <author> and a last editor
+# with <editor> (each <role>:<push>, see permission_fixture), none when empty.
 criteria_fixture() {
   local dir=$work/$1 author_role=$2 editor_role=$3 body
   local permission=$work/$1/api/repos/{owner}/{repo}/collaborators
@@ -506,12 +513,12 @@ criteria_fixture() {
   jq -n --arg body "$body" --arg editor "$editor_role" '{data: {repository: {issue: {body: $body,
     author: {login: "author-login"}, editor: (if $editor == "" then null else {login: "editor-login"} end)}}}}' \
     >"$dir/api/graphql.json"
-  jq -n --arg r "$author_role" '{role_name: $r}' >"$permission/author-login/permission.json"
-  [ -z "$editor_role" ] || jq -n --arg r "$editor_role" '{role_name: $r}' >"$permission/editor-login/permission.json"
+  permission_fixture "$permission/author-login/permission.json" "$author_role"
+  [ -z "$editor_role" ] || permission_fixture "$permission/editor-login/permission.json" "$editor_role"
 }
 
 # AC: a met and an unmet machine criterion.
-criteria_fixture criteria write admin 'machine: `echo 2` → prints `2`' 'machine: `echo 2` → exit 1' \
+criteria_fixture criteria write:true admin:true 'machine: `echo 2` → prints `2`' 'machine: `echo 2` → exit 1' \
   'machine: `echo a b c` → contains `b c`'
 tester_on criteria 1
 expect "machine criteria: verdict and criteria" '[.verdict, .criteria, .criteria_skipped]' \
@@ -523,22 +530,28 @@ comment | grep -A1 -xF 'FAIL machine criterion on line 4: `echo 2` → exit 1: n
   | tail -1 | grep -qxF 'recurrence: tester/criterion-fails' || fail "machine criteria: finding and recurrence lines: $(comment)"
 recurrence criteria
 
-criteria_fixture criteria-met maintain '' 'machine: `echo 2` → prints `2`'
+# AC: an author whose push is true under a custom role name: the criteria run.
+criteria_fixture criteria-met release-manager:true '' 'machine: `echo 2` → prints `2`'
 tester_on criteria-met 0
-expect "met machine criterion: verdict" '[.verdict, .criteria, .findings]' '["PASS",[{"line":3,"ok":true,"exit":0}],[]]'
-comment | grep -qxF '| 3 | `echo 2` | prints `2` | met |' || fail "met machine criterion: row: $(comment)"
+expect "AC: push under a custom role: verdict" '[.verdict, .criteria, .findings, .criteria_skipped]' \
+  '["PASS",[{"line":3,"ok":true,"exit":0}],[],null]'
+comment | grep -qxF '| 3 | `echo 2` | prints `2` | met |' || fail "AC: push under a custom role: row: $(comment)"
 
 # A criterion command that cannot be invoked is an ERROR, which outranks the unmet criterion.
-criteria_fixture criteria-missing write write 'machine: `no-such-command-anywhere` → exit 0' 'machine: `true` → exit 1'
+criteria_fixture criteria-missing write:true write:true 'machine: `no-such-command-anywhere` → exit 0' 'machine: `true` → exit 1'
 tester_on criteria-missing 2
 expect "criterion not found: findings" .findings \
   '[{"verdict":"ERROR","class":"not-found","line":3},{"verdict":"FAIL","class":"criterion-fails","line":4}]'
 recurrence criteria-missing
 
-# AC: the author, then the last editor, lacks write access: nothing runs and the verdict is unchanged.
-for who in author editor; do
-  if [ "$who" = author ]; then roles=(read write) reason='the author author-login has the role read'
-  else roles=(admin triage) reason='the last editor editor-login has the role triage'; fi
+# AC: the author, then the last editor, has push false, then a response without push: nothing runs
+# and the verdict is unchanged.
+for who in author editor unreadable; do
+  case $who in
+    author) roles=(read:false write:true) reason='the author author-login has no push permission (role read)' ;;
+    editor) roles=(admin:true triage:false) reason='the last editor editor-login has no push permission (role triage)' ;;
+    *) roles=(write:none '') reason='the permission of the author author-login cannot be read' ;;
+  esac
   criteria_fixture "untrusted-$who" "${roles[@]}" 'machine: `touch ran; exit 0` → exit 1'
   tester_on "untrusted-$who" 0
   [ ! -e "$work/untrusted-$who/repo/ran" ] || fail "untrusted $who: a criterion ran"
