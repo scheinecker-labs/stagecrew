@@ -672,6 +672,49 @@ expect "changed syntax_check: commands" '[.commands[] | [.name, .from_branch, .b
 comment | grep -qxF '| `syntax_check (branch)` (from the branch) | pass | pass | '"$(jq '.commands[1].seconds' <<<"$out")"' |' \
   || fail "changed syntax_check: row: $(comment)"
 
+# Usage: smells_fixture <name> <jq-filter>; base_repo passing on both refs, its stagecrew.json edited
+# by <jq-filter> and long.sh committed on dev; the branch grows long.sh to ten lines, adds noted.sh
+# with one comment in three lines and history.sh with one comment naming an issue in a code span in
+# eight lines.
+smells_fixture() {
+  base_repo "$1" "$passing"
+  reconfigure "$1" "$2"
+  write "$1" long.sh '#!/usr/bin/env bash' 'a=x'
+  on_branch "$1"
+  write "$1" long.sh '#!/usr/bin/env bash' 'a=x' 'b=x' 'c=x' 'd=x' 'e=x' 'f=x' 'g=x' 'h=x' 'i=x'
+  write "$1" noted.sh '#!/usr/bin/env bash' '# what it does' 'a=x'
+  write "$1" history.sh '#!/usr/bin/env bash' 'a=x' '# see `#12`' 'b=x' 'c=x' 'd=x' 'e=x' 'f=x'
+  finish "$1"
+}
+
+# AC: with max_comment_percent set, a comment-ratio and a history finding of scripts/diff-smells are
+# a FAIL with class comment-ratio and comment-history; a file-length finding is a FAIL with class
+# file-length.
+smells_fixture smells '.max_comment_percent = 15 | .max_file_lines = 8'
+tester_on smells 1
+expect "diff-smells: findings" .findings '[{"verdict":"FAIL","class":"comment-history","file":"history.sh","line":3,"detail":"#12 in: # see `#12`"},{"verdict":"FAIL","class":"file-length","file":"long.sh","line":null,"detail":"10 lines at head, 2 at base, limit 8"},{"verdict":"FAIL","class":"comment-ratio","file":"noted.sh","line":null,"detail":"33.3 % at head, 0.0 % at base, limit 15 %"}]'
+expect "diff-smells: output" '[.diff_smells.ran, [.diff_smells.findings[] | [.file, .kind]]]' \
+  '[true,[["history.sh","history"],["long.sh","file-length"],["noted.sh","comment-ratio"]]]'
+for line in 'FAIL `history.sh` line 3: `` #12 in: # see `#12` ``.' 'FAIL `long.sh`: `10 lines at head, 2 at base, limit 8`.' \
+  'FAIL `noted.sh`: `33.3 % at head, 0.0 % at base, limit 15 %`.'; do
+  comment | grep -qxF "$line" || fail "diff-smells: comment lacks '$line': $(comment)"
+done
+recurrence smells
+
+# AC: without max_comment_percent, a history or comment-ratio finding is no FAIL.
+smells_fixture smells-unlimited .
+tester_on smells-unlimited 0
+expect "diff-smells without max_comment_percent" '[.verdict, .findings, .diff_smells]' '["PASS",[],{"ran":true,"findings":[]}]'
+
+# AC: scripts/diff-smells unavailable, here because git diff refuses the repository's configuration:
+# its stderr line is in the comment and its findings count for nothing.
+smells_fixture smells-unavailable '.max_comment_percent = 15 | .max_file_lines = 8'
+git -C "$work/smells-unavailable/repo" config diff.algorithm unknown
+tester_on smells-unavailable 0
+expect "diff-smells unavailable: output" '[.verdict, .findings, .diff_smells]' '["PASS",[],{"ran":false,"findings":[]}]'
+comment | grep -qx 'diff-smells: unavailable — diff-smells: unavailable: git diff [0-9a-f]*\.\.\.[0-9a-f]* failed' \
+  || fail "diff-smells unavailable: no unavailable line: $(comment)"
+
 for class in $classes; do
   [[ " ${seen_classes[*]} " == *" $class "* ]] || fail "recurrence class $class not seen in any comment"
 done

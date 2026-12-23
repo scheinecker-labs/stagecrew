@@ -87,6 +87,21 @@ dir=$(fixture accepted-max-file-lines '.max_file_lines = 600')
 run "max_file_lines 600" 0 "$check_script" "$dir"
 expect "max_file_lines 600: in the standards" .standards.max_file_lines 600
 
+# AC: max_comment_percent 15 is in the standards, unset it is null there, and 0, 101 and "15" are
+# refused as no integer from 1 to 100.
+dir=$(fixture unset-max-comment-percent .)
+run "max_comment_percent unset" 0 "$check_script" "$dir"
+expect "max_comment_percent unset: null in the standards" '.standards | [has("max_comment_percent"), .max_comment_percent]' '[true,null]'
+dir=$(fixture accepted-max-comment-percent '.max_comment_percent = 15')
+run "max_comment_percent 15" 0 "$check_script" "$dir"
+expect "max_comment_percent 15: in the standards" .standards.max_comment_percent 15
+for value in 0 101 '"15"'; do
+  dir=$(fixture refused-max-comment-percent ".max_comment_percent = $value")
+  run "max_comment_percent $value" 2 "$check_script" "$dir"
+  expect "max_comment_percent $value: invalid" '[.invalid, .standards]' \
+    '[[{"field":"max_comment_percent","problem":"expected an integer from 1 to 100"}],null]'
+done
+
 dir=$(fixture empty-mandatory '.commit_format = ""')
 run "empty mandatory string" 0 "$check_script" "$dir"
 expect "empty mandatory string: set" .standards.commit_format '""'

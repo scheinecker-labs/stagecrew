@@ -55,10 +55,12 @@ result=$(jq -n --argjson docs "$documents" --arg parse_error "$parse_error" --ar
       if $t == "string" then type == "string"
       elif $t == "string_list" then type == "array" and all(.[]; type == "string")
       elif $t == "positive_integer" then type == "number" and . == floor and . > 0
+      elif $t == "percent" then type == "number" and . == floor and . >= 1 and . <= 100
       else . as $v | any($s.vocabularies[$t][]; . == $v) end;
     def expected($t):
       if $s.vocabularies[$t] then "one of " + ($s.vocabularies[$t] | join(", "))
-      else {string: "a string", string_list: "a list of strings", positive_integer: "a positive integer"}[$t] end;
+      else {string: "a string", string_list: "a list of strings", positive_integer: "a positive integer",
+        percent: "an integer from 1 to 100"}[$t] end;
     def layer_problems:
       if type != "array" or length == 0 then ["expected a non-empty list of {name, command}"]
       else [.[] | if type != "object" then "expected {name, command}, not \(tojson)"

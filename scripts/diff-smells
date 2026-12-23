@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Usage: scripts/diff-smells <repo-path> <base> <head>
+# Usage: scripts/diff-smells <repo-path> <base> <head> | scripts/diff-smells --history-marker
 # Reports, on the lines git diff <base>...<head> adds: comments matching history_marker, literals
 #   added min_repeats times or more (the empty strings "" and '' not counted), the comment-to-code
 #   ratio per file and in total. Comment syntax comes from the file extension (syntax_by_extension);
 #   other files are skipped for these. In every file: a suppression directive without a reason of
 #   reason_words words on its line, in a comment line above, or in a SuppressMessage Justification.
-#   Per file: a rename, and with max_file_lines in <repo-path>/stagecrew.json a file over the limit
-#   at <head> that has more lines than at <base>. Prints {findings: [{file, line, kind, detail}],
-#   ratio: {total, files: {<file>: <ratio>}}, skipped}; line is null for a whole-file finding.
+#   Per file, by the standards of scripts/config-check <repo-path>: a rename; with max_file_lines a file
+#   over the limit at <head> with more lines than at <base>; with max_comment_percent a file whose
+#   comment lines over non-blank lines at <head> exceed the limit and the ratio at <base>, 0 for a file
+#   added. Prints {findings: [{file, line, kind, detail}], ratio: {total, files: {<file>: <ratio>}},
+#   skipped}; line is null for a whole-file finding. --history-marker prints history_marker.
 # Exit: 0 report printed, findings included; 3 unavailable, one line on stderr only.
 set -euo pipefail
 usage="usage: diff-smells <repo-path> <base> <head>"
@@ -16,6 +18,7 @@ literal_kind=repeated-literal
 suppression_kind=suppression
 length_kind=file-length
 rename_kind=rename
+comment_ratio_kind=comment-ratio
 history_marker='\bround [0-9]+|\bpreviously\b|\bno longer\b|#[0-9]+|\badr[- ]?[0-9]+|docs/adr/'
 min_repeats=3
 ignored_numbers='0 1'
@@ -31,6 +34,7 @@ config_name=stagecrew.json
 shell_expansion='^[$]([A-Za-z_][A-Za-z0-9_]*|[{][^}]*[}]|[0-9@*#?$!-])$'
 
 unavailable() { echo "diff-smells: unavailable: $1" >&2; exit 3; }
+if [ "$#" -eq 1 ] && [ "$1" = --history-marker ]; then printf '%s\n' "$history_marker"; exit 0; fi
 [ "$#" -eq 3 ] || unavailable "$usage"
 repo=$1 base=$2 head=$3
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
@@ -41,10 +45,11 @@ for ref in "$base" "$head"; do
 done
 
 git -C "$repo" merge-base "$base" "$head" >/dev/null 2>&1 || unavailable "no merge base of $base and $head"
-max_lines=''
+max_lines='' max_percent=''
 if [ -f "$repo/$config_name" ]; then
   config=$("$here/config-check" "$repo" 2>/dev/null) || unavailable "config-check failed on $repo"
-  max_lines=$(jq -r '.standards.max_file_lines // empty' <<<"$config")
+  max_lines=$(jq -r '.standards.max_file_lines // empty | floor' <<<"$config")
+  max_percent=$(jq -r '.standards.max_comment_percent // empty | floor' <<<"$config")
 fi
 
 # Tool stderr is discarded so that exit 3 prints exactly the one unavailable line.
@@ -60,7 +65,7 @@ mapfile -t name_list <<<"$names"
 
 # One record per added line of a supported file, "A file line comment-only non-blank comment-text",
 # and one per literal in its code, "L file line s|n literal"; fields are tab-separated.
-records=$(awk -v table="$syntax_by_extension" -v expansion="$shell_expansion" '
+scan_program='
   BEGIN {
     n = split(table, pairs, " ")
     for (i = 1; i <= n; i++) { split(pairs[i], kv, ":"); syntax_of[kv[1]] = kv[2] }
@@ -131,7 +136,9 @@ records=$(awk -v table="$syntax_by_extension" -v expansion="$shell_expansion" '
     blank = (t ~ /^[ \t\r]*$/)
     printf "A\t%s\t%d\t%d\t%d\t%s\n", file, line, (!blank && comment != "" && !code), !blank, comment
     line++
-  }' 2>/dev/null <<<"$patch") || unavailable "cannot parse the diff"
+  }'
+scan() { awk -v table="$syntax_by_extension" -v expansion="$shell_expansion" "$scan_program"; }
+records=$(scan 2>/dev/null <<<"$patch") || unavailable "cannot parse the diff"
 
 # One record per added line, in any file, whose suppression directive has no reason,
 # "S file line directive".
@@ -190,7 +197,16 @@ lines_at() {
   git -C "$repo" cat-file blob "$1:$2" 2>/dev/null | awk 'END { print NR }'
 }
 
-# One record per renamed file, "R old new", and per file over max_file_lines that grew, "F file base head".
+# Usage: comment_counts <rev> <path> <name>; prints "<comments> <non-blank lines>" of <path> at <rev> as <name>.
+comment_counts() {
+  git -C "$repo" cat-file -e "$1:$2" 2>/dev/null || { echo 0 0; return; }
+  { printf 'diff --git a/%s b/%s\n+++ b/%s\n@@ -0,0 +1 @@\n' "$3" "$3" "$3"
+    git -C "$repo" cat-file blob "$1:$2" | sed 's/^/+/'; } |
+    scan | awk -F '\t' '$1 == "A" { c += $4; n += $5 } END { print c + 0, n + 0 }'
+}
+
+# One record per renamed file, "R old new", per file over max_file_lines that grew, "F file base head",
+# and per file over max_comment_percent whose ratio rose, "C file base-comments base-lines head-comments head-lines".
 file_records=''
 while IFS=$'\t' read -r change path new_path; do
   [ -n "$change" ] || continue
@@ -199,12 +215,25 @@ while IFS=$'\t' read -r change path new_path; do
     R*) file_records+="R"$'\t'"$path"$'\t'"$new_path"$'\n'; path=$new_path ;;
     A) old='' ;;
   esac
-  [ -n "$max_lines" ] || continue
-  head_lines=$(lines_at "$head" "$path") || unavailable "cannot read $path at $head"
-  base_lines=0
-  [ -z "$old" ] || base_lines=$(lines_at "$base" "$old") || unavailable "cannot read $old at $base"
-  if [ "$head_lines" -gt "$max_lines" ] && [ "$head_lines" -gt "$base_lines" ]; then
-    file_records+="F"$'\t'"$path"$'\t'"$base_lines"$'\t'"$head_lines"$'\n'
+  if [ -n "$max_lines" ]; then
+    head_lines=$(lines_at "$head" "$path") || unavailable "cannot read $path at $head"
+    base_lines=0
+    [ -z "$old" ] || base_lines=$(lines_at "$base" "$old") || unavailable "cannot read $old at $base"
+    if [ "$head_lines" -gt "$max_lines" ] && [ "$head_lines" -gt "$base_lines" ]; then
+      file_records+="F"$'\t'"$path"$'\t'"$base_lines"$'\t'"$head_lines"$'\n'
+    fi
+  fi
+  [ -n "$max_percent" ] || continue
+  counts=$(comment_counts "$head" "$path" "$path") || unavailable "cannot read $path at $head"
+  read -r head_comments head_count <<<"$counts"
+  base_comments=0 base_count=0
+  if [ -n "$old" ]; then
+    counts=$(comment_counts "$base" "$old" "$path") || unavailable "cannot read $old at $base"
+    read -r base_comments base_count <<<"$counts"
+  fi
+  if [ $((head_comments * 100)) -gt $((max_percent * head_count)) ] &&
+    { [ "$base_count" -eq 0 ] || [ $((head_comments * base_count)) -gt $((base_comments * head_count)) ]; }; then
+    file_records+="C"$'\t'"$path"$'\t'"$base_comments"$'\t'"$base_count"$'\t'"$head_comments"$'\t'"$head_count"$'\n'
   fi
 done <<<"$changes"
 
@@ -213,8 +242,10 @@ done <<<"$changes"
 jq -n -R --arg table "$syntax_by_extension" --arg marker "$history_marker" \
   --arg history "$history_kind" --arg repeated "$literal_kind" --argjson min "$min_repeats" \
   --arg ignored "$ignored_numbers" --arg suppression "$suppression_kind" --arg length "$length_kind" \
-  --arg rename "$rename_kind" --arg limit "$max_lines" '
+  --arg rename "$rename_kind" --arg limit "$max_lines" --arg comment_ratio "$comment_ratio_kind" \
+  --arg percent_limit "$max_percent" '
   def rounded: . * 100 | round / 100;
+  def percent($c; $n): if $n == 0 then 0 else $c * 1000 / $n | round end | "\(. / 10 | floor).\(. % 10)";
   ($table | split(" ") | map(split(":")[0])) as $exts
   | ($ignored | split(" ") | map(tonumber)) as $ignored_values
   | [inputs | split("\t")] as $records
@@ -233,6 +264,9 @@ jq -n -R --arg table "$syntax_by_extension" --arg marker "$history_marker" \
       + [$records[] | select(.[0] == "S") | {file: .[1], line: (.[2] | tonumber), kind: $suppression, detail: .[3]}]
       + [$records[] | select(.[0] == "F")
         | {file: .[1], line: null, kind: $length, detail: "\(.[3]) lines at head, \(.[2]) at base, limit \($limit)"}]
+      + [$records[] | select(.[0] == "C") | (.[2:] | map(tonumber)) as [$bc, $bn, $hc, $hn]
+        | {file: .[1], line: null, kind: $comment_ratio,
+           detail: "\(percent($hc; $hn)) % at head, \(percent($bc; $bn)) % at base, limit \($percent_limit) %"}]
       + [$records[] | select(.[0] == "R") | {file: .[2], line: null, kind: $rename, detail: "\(.[1]) -> \(.[2])"}]
       | sort_by(.file, .line, .kind)),
      ratio: ([$lines | group_by(.file)[] | {file: .[0].file, comments: map(select(.comment_only)) | length,
