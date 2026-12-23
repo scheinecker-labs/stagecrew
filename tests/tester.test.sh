@@ -60,18 +60,19 @@ base_repo() {
   write "$1" smoke '#!/usr/bin/env bash' "$2"
 }
 
-# Usage: on_branch <name>; commits dev and checks out the feature branch.
+# Usage: on_branch <name>; commits dev, writes its config-check output to $work/<name>/config.json and
+# checks out the feature branch.
 on_branch() {
   commit "$work/$1/repo" base
+  "$root/scripts/config-check" "$work/$1/repo" >"$work/$1/config.json"
   git -C "$work/$1/repo" checkout --quiet -b "feature/case-$issue"
 }
 
-# Usage: finish <name>; commits the branch, then a run in $work/<name>/run.json on its config-check
-# output and an empty stub issue in $work/<name>.
+# Usage: finish <name>; commits the branch, then a run in $work/<name>/run.json on the config-check
+# output of dev and an empty stub issue in $work/<name>.
 finish() {
   local dir=$work/$1
   commit "$dir/repo" branch
-  "$root/scripts/config-check" "$dir/repo" >"$dir/config.json"
   STAGECREW_TMP_DIR=$dir STAGECREW_NOW=1000 "$root/scripts/run-state" init "$issue" --config "$dir/config.json" >/dev/null
   echo '{"labels": [], "comments": []}' >"$dir/issue.json"
   export GH_STUB_DIR=$dir
@@ -548,6 +549,128 @@ for who in author editor; do
 done
 
 grep -qF '`tests-removed`' "$root/skills/work-issue/stages/tester.md" || fail "the fallback brief does not name tests-removed"
+
+# Usage: reconfigure <name> <jq-filter>; applies the filter to stagecrew.json of the fixture <name>.
+reconfigure() {
+  jq "$2" "$work/$1/repo/stagecrew.json" >"$work/$1/edited.json"
+  mv -f "$work/$1/edited.json" "$work/$1/repo/stagecrew.json"
+}
+
+# AC: a branch that adds a layer with a new test file: PASS, the layer is from the branch and its
+# revert check runs.
+layered_repo add-layer
+on_branch add-layer
+reconfigure add-layer '.test_layers += [{name: "extra", command: "./runner tap tests/extra"}]'
+write add-layer value '#!/usr/bin/env bash' 'echo 2'
+write add-layer tests/extra/value.sh '[ "$(./value)" = 2 ]'
+finish add-layer
+tester_on add-layer 0
+expect "added layer: verdict and layers" '[.verdict, [.layers[] | [.name, .from_branch]]]' \
+  '["PASS",[["unit",false],["integration",false],["extra",true]]]'
+expect "added layer: revert check" '[.revert_check.assigned, (.layers[] | select(.name == "extra") | .revert | [.ran, .exit != 0])]' \
+  '[{"extra":["tests/extra/value.sh"]},[true,true]]'
+comment | grep -qF '| `extra` (from the branch) | exit 1 | pass |' || fail "added layer: row not marked: $(comment)"
+recurrence add-layer
+
+# AC: a branch that adds the new test to an existing layer's command: PASS, the changed layer runs
+# beside the base one under its own name.
+base_repo extended "$passing"
+reconfigure extended '.test_layers = [{name: "unit", command: "bash tests/a.test.sh"}]'
+write extended tests/a.test.sh 'exit 0'
+write extended value '#!/usr/bin/env bash' 'echo 1'
+on_branch extended
+reconfigure extended '.test_layers[0].command += " && bash tests/b.test.sh"'
+write extended value '#!/usr/bin/env bash' 'echo 2'
+write extended tests/b.test.sh '[ "$(./value)" = 2 ]'
+finish extended
+tester_on extended 0
+expect "extended command: verdict and layers" '[.verdict, [.layers[] | [.name, .from_branch, .base_exit != 0, .branch_exit]]]' \
+  '["PASS",[["unit",false,false,0],["unit (branch)",true,true,0]]]'
+expect "extended command: revert check" '[.revert_check.assigned, [.layers[].revert | [.ran, .exit]]]' \
+  '[{"unit (branch)":["tests/b.test.sh"]},[[false,null],[true,1]]]'
+
+# AC: a branch that removes a layer of the base configuration: the layer still runs on the branch,
+# where its test now fails.
+layered_repo drop-layer
+on_branch drop-layer
+reconfigure drop-layer '.test_layers |= map(select(.name == "unit"))'
+write drop-layer tests/integration/two.sh 'exit 1'
+finish drop-layer
+tester_on drop-layer 1
+expect "removed layer: layers" '[.layers[] | [.name, .from_branch, .branch_exit]]' '[["unit",false,0],["integration",false,1]]'
+expect "removed layer: finding" .findings '[{"verdict":"FAIL","class":"command-fails","command":"integration"}]'
+
+# AC: a branch that changes a layer's command so that it passes without testing anything while the
+# base layer fails on the branch: FAIL.
+base_repo weakened "$passing"
+on_branch weakened
+write weakened smoke '#!/usr/bin/env bash' "$failing"
+reconfigure weakened '.smoke_test = "true"'
+finish weakened
+tester_on weakened 1
+expect "weakened command: layers and findings" '[[.layers[] | [.name, .from_branch, .branch_exit]], .findings]' \
+  '[[["smoke",false,1],["smoke (branch)",true,0]],[{"verdict":"FAIL","class":"command-fails","command":"smoke"}]]'
+comment | grep -qF '| `smoke (branch)` (from the branch) | pass | pass |' || fail "weakened command: row: $(comment)"
+
+# AC: identical commands run once: the branch keeps syntax_check and the rule's check, renames the
+# rule and declares the default layer under another name; a new rule with check "none" is listed.
+base_repo identical "$passing"
+write identical check '#!/usr/bin/env bash' "echo run >>'$work/identical/check.runs'"
+reconfigure identical '.rules = [{rule: "Holds", check: "./check"}]'
+on_branch identical
+reconfigure identical '.rules = [{rule: "Holds still", check: "./check"}, {rule: "Judged", check: "none", reason: "by hand"}]
+  | .test_layers = [{name: "renamed", command: "./smoke"}]'
+finish identical
+tester_on identical 0
+expect "identical commands: entries" '[[.commands[], .layers[] | [.name, .from_branch]], [.rules[] | [.rule, .from_branch]]]' \
+  '[[["syntax_check",false],["smoke",false]],[["Holds",false]]]'
+[ "$(wc -l <"$work/identical/check.runs")" -eq 4 ] \
+  || fail "identical commands: ./check ran $(wc -l <"$work/identical/check.runs") times, want once per ref as command and as rule"
+comment | grep -qxF 'not checked by script: Judged (from the branch) (by hand)' || fail "identical commands: unchecked rule: $(comment)"
+
+# AC: a branch with an invalid stagecrew.json: FAIL with config-invalid naming the entry, nothing runs.
+base_repo invalid "touch '$work/invalid/ran'"
+on_branch invalid
+reconfigure invalid '.test_layers = [{name: "Bad Name", command: "./smoke"}]'
+finish invalid
+tester_on invalid 1
+problem='test_layers: name "Bad Name" does not match ^[a-z][a-z0-9_-]*$'
+expect "invalid config: output" '[.verdict, .commands, .rules, .layers, .revert_check, .criteria, .criteria_skipped]' \
+  '["FAIL",[],[],[],null,[],"config-invalid"]'
+expect "invalid config: finding" .findings "[{\"verdict\":\"FAIL\",\"class\":\"config-invalid\",\"problems\":[$(jq -n --arg p "$problem" '$p')]}]"
+[ ! -e "$work/invalid/ran" ] || fail "invalid config: a layer ran"
+comment | grep -qxF "FAIL \`stagecrew.json\` on the branch: $problem." || fail "invalid config: finding line: $(comment)"
+recurrence invalid
+
+base_repo no-config "$passing"
+on_branch no-config
+git -C "$work/no-config/repo" rm --quiet stagecrew.json
+finish no-config
+tester_on no-config 1
+expect "no config on the branch: finding" '.findings[] | [.class, (.problems | length), (.problems[0] | contains("no stagecrew.json"))]' \
+  '["config-invalid",1,true]'
+
+base_repo bad-base "$passing"
+reconfigure bad-base 'del(.syntax_check)'
+commit "$work/bad-base/repo" base
+git -C "$work/bad-base/repo" checkout --quiet -b "feature/case-$issue"
+reconfigure bad-base '.syntax_check = "./check"'
+"$root/scripts/config-check" "$work/bad-base/repo" >"$work/bad-base/config.json"
+finish bad-base
+tester_on bad-base 3
+[[ $err == *"scripts/config-check fails on $base"* ]] || fail "invalid config on base: stderr: $err"
+[ "$(posts)" -eq 0 ] || fail "invalid config on base: posted"
+
+# AC: a branch that changes syntax_check: both run, the branch one named "syntax_check (branch)".
+base_repo new-check "$passing"
+on_branch new-check
+reconfigure new-check '.syntax_check = "bash check"'
+finish new-check
+tester_on new-check 0
+expect "changed syntax_check: commands" '[.commands[] | [.name, .from_branch, .base_exit, .branch_exit]]' \
+  '[["syntax_check",false,0,0],["syntax_check (branch)",true,0,0]]'
+comment | grep -qxF '| `syntax_check (branch)` (from the branch) | pass | pass | '"$(jq '.commands[1].seconds' <<<"$out")"' |' \
+  || fail "changed syntax_check: row: $(comment)"
 
 for class in $classes; do
   [[ " ${seen_classes[*]} " == *" $class "* ]] || fail "recurrence class $class not seen in any comment"

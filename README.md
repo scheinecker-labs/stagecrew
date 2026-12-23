@@ -105,10 +105,13 @@ of the Critic's review in `skills/work-issue/stages/critic.md`. In this reposito
 `scripts/tester` runs a revert check: in a throwaway worktree it reverts every changed file that
 is not a test to the merge base and runs the tests again. A layer whose new or changed tests still
 pass without the change fails the round (`tests-pass-without-change`). A layer that runs fewer
-tests on the branch than on the base fails it too (`tests-removed`). When a branch changes no test
-file, the revert check is skipped and the Tester's comment says so; the Implementer's brief
-(`skills/work-issue/stages/implementer.md`) asks for a test for every behaviour criterion, and the
-Critic checks that each criterion is tested at the layer it names.
+tests on the branch than on the base fails it too (`tests-removed`). The Tester runs the checks and
+layers of both configurations, the base's `stagecrew.json` and the branch's: a test the branch
+adds and registers in its own `stagecrew.json` runs, so the revert check can see it prove the
+change, and a layer or rule the branch drops or weakens still runs as the base declares it. When
+a branch changes no test file, the revert check is skipped and the Tester's comment says so; the
+Implementer's brief (`skills/work-issue/stages/implementer.md`) asks for a test for every
+behaviour criterion, and the Critic checks that each criterion is tested at the layer it names.
 
 ### Code longer or more complicated than the task needs
 
