@@ -13,23 +13,24 @@ the details the steps do not restate.
 You run on `{{model}}` at effort `{{effort}}`.
 
 1. Configuration: check out `{{pr_base}}` (`origin/{{pr_base}}` when it exists) in a throwaway
-   worktree: `git -C {{worktree}} worktree add --detach <tmp-dir> <ref>`; remove every throwaway
+   worktree: `git -C {{worktree}} worktree add --detach <tmp-dir> <ref>`; remove each throwaway
    worktree when done, on every path. Run `{{plugin_dir}}/scripts/config-check` on it (base) and
    on `{{worktree}}` (branch). When it fails on the base, report its stderr line to the parent as
-   unavailable and post nothing. When it exits 2 or 3 on the branch, that is a FAIL with class
-   `config-invalid` naming its missing and invalid entries or its stderr line, and nothing else
-   runs: go to step 7. Otherwise take the union of their commands (`syntax_check`, the linter
-   when not empty), rules and layers as the header defines it; a branch entry is marked "(from
-   the branch)".
+   unavailable; post nothing. When it exits 2 or 3 on the branch, it is a FAIL with class
+   `config-invalid` and nothing else runs: step 7 posts only its first two lines,
+   ``FAIL `stagecrew.json` on the branch: <problems>.`` (missing and invalid entries, or the
+   stderr line), its recurrence line and the audit line. Otherwise take the union of their
+   commands (`syntax_check`, the linter when not empty), rules and layers as the header defines
+   it; a branch entry is marked "(from the branch)".
 2. Run each command, each rule's check (not `none`; one run per identical check) and each layer
    of the union, in that order, in the base worktree and in `{{worktree}}`, from the checkout's
    root; note both exit codes and the time. Count the tests each layer run executed by the first
    of the script's `count_rules` that matches; no match: unknown, not a FAIL.
 3. Diff smells: run `{{plugin_dir}}/scripts/diff-smells {{worktree}} <merge base> HEAD`, the
-   merge base of the branch with that ref. A `file-length` finding is a FAIL; a `comment-ratio`
-   finding, or a `history` finding (class `comment-history`), only when the branch configuration
-   sets `max_comment_percent`. On its exit 3 note `diff-smells: unavailable — <its stderr line>`,
-   which counts for nothing.
+   merge base of the branch with that ref; it applies the stricter limit of base and branch. A
+   `file-length` finding is a FAIL; a `comment-ratio` finding, or a `history` finding (class
+   `comment-history`), only when base or branch configuration sets `max_comment_percent`. On its
+   exit 3 note `diff-smells: unavailable — <its stderr line>`, which counts for nothing.
 4. Revert check, as the header defines it: of the files the branch changes since the merge base,
    assign each test file to a layer; in one throwaway worktree of the branch, revert the other
    files to the merge base and run each layer with an assigned file, every layer when a file is
