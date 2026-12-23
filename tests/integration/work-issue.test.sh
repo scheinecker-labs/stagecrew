@@ -41,6 +41,9 @@ gaps_heading='## [spec-check] gaps'
 # on the first line, and critic_exit is the exit scripts/critic-verdict must give. On any other
 # than 0 the parent records nothing and the drive ends with the Critic's comment refused.
 critic_head=1 critic_tail='' critic_exit=0
+# The approver holds a custom repository role that GitHub lets push: the Closer merges because of
+# the push right GitHub reports, whatever the role is named.
+approver_role=release-manager
 # The only git identity is the fixture's own, in a global config inside the temp dir.
 export GIT_CONFIG_GLOBAL=$work/gitconfig GIT_CONFIG_NOSYSTEM=1
 git config --file "$GIT_CONFIG_GLOBAL" user.name 'Example Author'
@@ -114,7 +117,8 @@ fixture() {
   jq -n --arg h "$head" '{total_count: 1, workflow_runs: [{head_sha: $h, created_at: "2026-12-01T10:00:00Z"}]}' >"$api/actions/runs.json"
   jq -n --arg l "$approve_label" '[{event: "labeled", label: {name: $l}, actor: {login: "owner"}, created_at: "2026-12-01T11:00:00Z"}]' \
     >"$api/issues/$pr/timeline.json"
-  jq -n '{role_name: "admin", user: {login: "owner", permissions: {push: true}}}' >"$api/collaborators/owner/permission.json"
+  jq -n --arg r "$approver_role" '{role_name: $r, user: {login: "owner", permissions: {push: true}}}' \
+    >"$api/collaborators/owner/permission.json"
   : >"$api/contents/.github/workflows.404"
 }
 
