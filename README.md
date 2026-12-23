@@ -104,10 +104,11 @@ comment in `scripts/`, `hooks/` or `tests/`.
   `syntax_check`, the `linter` and each test layer of `stagecrew.json` on the base branch and on
   the branch; a command that passes on the base and fails on the branch fails the round.
 - `scripts/merge-gate` lets a merge through only on the Critic's APPROVE of exactly the pull
-  request's head, or on the approval label added after the last push by a repository admin or
-  maintainer. The Closer runs it before it merges. `hooks/merge-gate-hook` applies the same gate
-  to a merge command in a Claude Code session, as a guard against an accidental merge; it is best
-  effort, and the gate itself is `scripts/merge-gate`.
+  request's head, or on the approval label added after the last push. The approver must have a
+  role with which GitHub allows a merge (`write`, `maintain` or `admin`); the gate requires the
+  right to merge on GitHub and nothing beyond it. The Closer runs it before it merges.
+  `hooks/merge-gate-hook` applies the same gate to a merge command in a Claude Code session, as a
+  guard against an accidental merge; it is best effort, and the gate itself is `scripts/merge-gate`.
 
 ### Tests that pass without proving anything
 

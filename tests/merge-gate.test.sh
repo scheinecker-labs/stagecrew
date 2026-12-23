@@ -187,9 +187,14 @@ fresh writer
 pr 5 "[\"$label\"]" "$(labeled dev-b "$after")"
 runs 5 "$pushed"
 role dev-b write
-run "actor with write" 2 "$gate" "$repo" 5
-says "actor with write" "dev-b added label $label with role write, not one of admin, maintain"
-expect "actor with write" .pass false
+run "AC 1: label by write" 0 "$gate" "$repo" 5
+expect "AC 1: label by write" '[.pass, .path, .actor, .role]' '[true,"label","dev-b","write"]'
+for refused in triage read; do
+  role dev-b "$refused"
+  run "AC 1: label by $refused" 2 "$gate" "$repo" 5
+  says "AC 1: label by $refused" "dev-b added label $label with role $refused, not one of write, maintain, admin"
+  expect "AC 1: label by $refused" .pass false
+done
 
 fresh no-pr
 run "PR read fails" 3 "$gate" "$repo" 5
@@ -294,8 +299,14 @@ pr 8 '[]'
 body 8 "$closes"
 comments 7 "$(comment "$approve" dev-b "$after" "$head8")"
 role dev-b write
-run "loop: APPROVE by write" 2 "$gate" "$repo" 8
-says "loop: APPROVE by write" "loop: dev-b posted the critic APPROVE on issue 7 with role write, not one of admin, maintain"
+run "AC 1: loop: APPROVE by write" 0 "$gate" "$repo" 8
+expect "AC 1: loop: APPROVE by write" '[.pass, .path, .actor, .role]' '[true,"loop","dev-b","write"]'
+for refused in triage read; do
+  role dev-b "$refused"
+  run "AC 1: loop: APPROVE by $refused" 2 "$gate" "$repo" 8
+  says "AC 1: loop: APPROVE by $refused" \
+    "loop: dev-b posted the critic APPROVE on issue 7 with role $refused, not one of write, maintain, admin"
+done
 
 fresh loop-no-closes
 pr 8 '[]'
