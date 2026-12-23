@@ -73,7 +73,9 @@ unchecked; the scripted stages redact their texts at once.
 
 `scripts/diff-smells` computes the comment-to-code ratio of the added lines, per file and in
 total, and the loop hands that report to the Critic (`skills/work-issue/stages/critic.md`). It
-reads shell, Python, JavaScript, TypeScript and Go files. A project sets its limit as
+reads shell, Python, JavaScript, TypeScript and Go files, chosen by the file extension, or by the
+shebang for a file without one: a `sh`, `bash`, `dash`, `zsh`, `ksh`, `python` or `node`
+interpreter, also through `/usr/bin/env`. A project sets its limit as
 `max_comment_percent` in `stagecrew.json`, an integer from 1 to 100; `/init-agents` proposes 15.
 With it set, `scripts/diff-smells` reports a `comment-ratio` finding for each changed file whose
 comment lines (the shebang excluded) exceed that percentage of its non-blank lines at the head and

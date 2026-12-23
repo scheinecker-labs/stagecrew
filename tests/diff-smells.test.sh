@@ -240,6 +240,52 @@ smells comment-ratio
 expect comment-ratio "[.findings[] | select(.kind == \"comment-ratio\") | [.file, .line, .detail]]" \
   "[[\"added.ts\",null,\"50.0 % at head, 0.0 % at base, limit $percent %\"],[\"rose.sh\",null,\"25.0 % at head, 10.0 % at base, limit $percent %\"]]"
 
+# AC: a file without an extension takes its syntax from a bash, sh, python3 (through env -S) or node
+# shebang, each with a history and a comment-ratio finding; one without a shebang and one with a ruby
+# shebang are skipped; tool.sh with a Python shebang keeps the syntax sh, where a hash after a
+# letter starts no comment.
+# The base ratio reads the shebang at the base: kept compares with its base ratio, became with 0.
+# A file renamed to a name without an extension keeps the syntax of its old extension at the base:
+# tool.py and deploy.sh lower their ratio as tool and deploy and give no comment-ratio finding.
+fixture shebangs
+jq --argjson p "$percent" '.max_comment_percent = $p' "$root/stagecrew.json" >"$repo/stagecrew.json"
+put kept '#!/bin/sh' '# one' 'a=1' 'b=2'
+put became 'a=1' '# one' 'b=2' 'c=3'
+put tool.py '# one' '# two' 'a = 1' 'b = 2'
+put deploy.sh '# one' 'a=1'
+commit shebangs
+git -C "$repo" mv tool.py tool
+git -C "$repo" mv deploy.sh deploy
+put tool '#!/usr/bin/env python3' '# one' '# two' 'a = 1' 'b = 2'
+put deploy '#!/bin/sh' '# one' 'a=1'
+mkdir "$repo/bin"
+put bin/run-bash '#!/usr/bin/env bash' '# see #7' 'a=1'
+put run-sh '#!/bin/sh' '# see #7' 'a=1'
+put run-py '#!/usr/bin/env -S python3 -u' '# see #7' 'a = 1'
+put run-node '#!/usr/bin/env node' '// see #7' 'let a = 1;'
+put plain '# see #7' 'a=1'
+put run-ruby '#!/usr/bin/env ruby' '# see #7' 'a = 1'
+put tool.sh '#!/usr/bin/env python3' 'echo a#7' '# one'
+put kept '#!/bin/sh' '# one' '# two' 'a=1' 'b=2'
+put became '#!/bin/sh' '# one' 'a=1' 'b=2'
+smells shebangs
+expect shebangs "$history_at" '["bin/run-bash:2","run-node:2","run-py:2","run-sh:2"]'
+expect shebangs "[.findings[] | select(.kind == \"comment-ratio\") | [.file, .detail]]" \
+  "[[\"became\",\"25.0 % at head, 0.0 % at base, limit $percent %\"],[\"bin/run-bash\",\"33.3 % at head, 0.0 % at base, limit $percent %\"],[\"kept\",\"40.0 % at head, 25.0 % at base, limit $percent %\"],[\"run-node\",\"33.3 % at head, 0.0 % at base, limit $percent %\"],[\"run-py\",\"33.3 % at head, 0.0 % at base, limit $percent %\"],[\"run-sh\",\"33.3 % at head, 0.0 % at base, limit $percent %\"],[\"tool.sh\",\"33.3 % at head, 0.0 % at base, limit $percent %\"]]"
+expect shebangs '.ratio.files | keys' '["became","bin/run-bash","deploy","kept","run-node","run-py","run-sh","tool","tool.sh"]'
+expect shebangs "[.findings[] | select(.kind == $rename) | .detail]" '["deploy.sh -> deploy","tool.py -> tool"]'
+expect shebangs '.skipped' '["plain","run-ruby"]'
+
+# Shebang records that together exceed the 128 KiB one environment string may hold still reach the
+# scan: 48 scripts under a path of about 3,000 bytes each.
+fixture many-shebangs
+deep=$(printf 'd%.0s' {1..240})
+deep=$deep/$deep/$deep/$deep/$deep/$deep/$deep/$deep/$deep/$deep/$deep/$deep
+mkdir -p "$repo/$deep"
+for n in {1..48}; do put "$deep/run-$n" '#!/bin/sh' 'a=1'; done
+smells many-shebangs
+expect many-shebangs '[(.ratio.files | length), .skipped]' '[48,[]]'
+
 # A limit written with a fractional zero, as 15.0, is the integer limit.
 fixture decimal-limit
 jq '.max_comment_percent = 15.0 | .max_file_lines = 2.0' "$root/stagecrew.json" >"$repo/stagecrew.json"
