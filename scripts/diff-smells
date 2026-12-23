@@ -2,9 +2,10 @@
 # Usage: scripts/diff-smells <repo-path> <base> <head> | scripts/diff-smells --history-marker
 # Reports, on the lines git diff <base>...<head> adds: comments matching history_marker, literals
 #   added min_repeats times or more (the empty strings "" and '' not counted), the comment-to-code
-#   ratio per file and in total. Comment syntax comes from the file extension (syntax_by_extension);
-#   other files are skipped for these. In every file: a suppression directive without a reason of
-#   reason_words words on its line, in a comment line above, or in a SuppressMessage Justification.
+#   ratio per file and in total. Comment syntax is chosen by the file extension, or by the shebang for
+#   a file without one (syntax_by_extension, syntax_by_interpreter); other files are skipped for these.
+#   In every file: a suppression directive without a reason of reason_words words on its line, in a
+#   comment line above, or in a SuppressMessage Justification.
 #   Per file: a rename; with max_file_lines a file over the limit at <head> with more lines than at
 #   <base>; with max_comment_percent a file whose comment lines over non-blank lines at <head> exceed
 #   the limit and the ratio at <base>, 0 for a file added. Of base and branch the stricter limit applies:
@@ -24,6 +25,7 @@ history_marker='\bround [0-9]+|\bpreviously\b|\bno longer\b|#[0-9]+|\badr[- ]?[0
 min_repeats=3
 ignored_numbers='0 1'
 syntax_by_extension='sh:sh bash:sh py:py js:c mjs:c cjs:c jsx:c ts:c tsx:c mts:c cts:c go:c cs:c'
+syntax_by_interpreter='sh:sh bash:sh dash:sh zsh:sh ksh:sh python:py python3:py node:c'
 # Separated by "|". A directive ending in "(" takes its rule codes up to the closing parenthesis.
 directives='#pragma warning disable|SuppressMessage(|eslint-disable|@ts-ignore|@ts-expect-error|# noqa|# type: ignore|pylint: disable|shellcheck disable|//nolint|#[allow('
 uncoded_directives='@ts-ignore|@ts-expect-error'
@@ -71,16 +73,40 @@ context_patch=$(git "${diff_args[@]}" -U1 2>/dev/null) || unavailable "$diff_fai
 changes=$(git "${diff_args[@]}" -M --name-status --diff-filter=d 2>/dev/null) || unavailable "$diff_failed"
 mapfile -t name_list <<<"$names"
 
+# Usage: shebang_syntax <rev> <path>; prints the syntax the first line of <path> at <rev> names, nothing for none.
+shebang_syntax() {
+  git -C "$repo" cat-file -e "$1:$2" 2>/dev/null || return 0
+  git -C "$repo" cat-file blob "$1:$2" | awk -v table="$syntax_by_interpreter" '
+    NR == 1 && sub(/^#![ \t]*/, "") {
+      n = split(table, pairs, " ")
+      for (i = 1; i <= n; i++) { split(pairs[i], kv, ":"); syntax_of[kv[1]] = kv[2] }
+      sub(/\r$/, ""); split($0, word, /[ \t]+/); i = 1
+      if (word[1] ~ /(^|\/)env$/) i = (word[2] == "-S") ? 3 : 2
+      name = word[i]; sub(/.*\//, "", name); sub(/^python3\.[0-9]+$/, "python3", name)
+      if (name in syntax_of) print syntax_of[name]
+    }'
+}
+
+# One record per changed file without an extension whose shebang names a syntax, "P file syntax".
+shebangs=''
+for name in "${name_list[@]}"; do
+  case ${name##*/} in *.* | '') continue ;; esac
+  syntax=$(shebang_syntax "$head" "$name") || unavailable "cannot read $name at $head"
+  [ -z "$syntax" ] || shebangs+="P"$'\t'"$name"$'\t'"$syntax"$'\n'
+done
+
 # One record per added line of a supported file, "A file line comment-only non-blank comment-text",
 # and one per literal in its code, "L file line s|n literal"; fields are tab-separated.
 scan_program='
   BEGIN {
     n = split(table, pairs, " ")
     for (i = 1; i <= n; i++) { split(pairs[i], kv, ":"); syntax_of[kv[1]] = kv[2] }
+    n = split(ENVIRON["shebang_records"], rows, "\n")
+    for (i = 1; i <= n; i++) if (split(rows[i], f, "\t") == 3) by_shebang[f[2]] = f[3]
   }
   function syntax_for(path,   base, ext) {
     base = path; sub(/.*\//, "", base)
-    if (base !~ /\./) return ""
+    if (base !~ /\./) return (path in by_shebang) ? by_shebang[path] : ""
     ext = tolower(base); sub(/.*\./, "", ext)
     return (ext in syntax_of) ? syntax_of[ext] : ""
   }
@@ -145,8 +171,9 @@ scan_program='
     printf "A\t%s\t%d\t%d\t%d\t%s\n", file, line, (!blank && comment != "" && !code), !blank, comment
     line++
   }'
-scan() { awk -v table="$syntax_by_extension" -v expansion="$shell_expansion" "$scan_program"; }
-records=$(scan 2>/dev/null <<<"$patch") || unavailable "cannot parse the diff"
+# Usage: scan <shebang-records>; scans a patch on stdin, files without an extension by their P record.
+scan() { shebang_records=$1 awk -v table="$syntax_by_extension" -v expansion="$shell_expansion" "$scan_program"; }
+records=$(scan "$shebangs" 2>/dev/null <<<"$patch") || unavailable "cannot parse the diff"
 
 # One record per added line, in any file, whose suppression directive has no reason,
 # "S file line directive".
@@ -208,9 +235,11 @@ lines_at() {
 # Usage: comment_counts <rev> <path> <name>; prints "<comments> <non-blank lines>" of <path> at <rev> as <name>.
 comment_counts() {
   git -C "$repo" cat-file -e "$1:$2" 2>/dev/null || { echo 0 0; return; }
+  syntax=''
+  case ${3##*/} in *.*) ;; *) syntax=$(shebang_syntax "$1" "$2") || return ;; esac
   { printf 'diff --git a/%s b/%s\n+++ b/%s\n@@ -0,0 +1 @@\n' "$3" "$3" "$3"
     git -C "$repo" cat-file blob "$1:$2" | sed 's/^/+/'; } |
-    scan | awk -F '\t' '$1 == "A" { c += $4; n += $5 } END { print c + 0, n + 0 }'
+    scan "P"$'\t'"$3"$'\t'"$syntax" | awk -F '\t' '$1 == "A" { c += $4; n += $5 } END { print c + 0, n + 0 }'
 }
 
 # One record per renamed file, "R old new", per file over max_file_lines that grew, "F file base head",
@@ -246,7 +275,7 @@ while IFS=$'\t' read -r change path new_path; do
 done <<<"$changes"
 
 # The changed files reach jq on stdin as "N file" records, since one argument is size-capped.
-{ printf 'N\t%s\n' "${name_list[@]}"; printf '%s\n' "$records" "$suppressions" "$file_records"; } |
+{ printf 'N\t%s\n' "${name_list[@]}"; printf '%s\n' "$records" "$suppressions" "$file_records" "$shebangs"; } |
 jq -n -R --arg table "$syntax_by_extension" --arg marker "$history_marker" \
   --arg history "$history_kind" --arg repeated "$literal_kind" --argjson min "$min_repeats" \
   --arg ignored "$ignored_numbers" --arg suppression "$suppression_kind" --arg length "$length_kind" \
@@ -257,6 +286,7 @@ jq -n -R --arg table "$syntax_by_extension" --arg marker "$history_marker" \
   ($table | split(" ") | map(split(":")[0])) as $exts
   | ($ignored | split(" ") | map(tonumber)) as $ignored_values
   | [inputs | split("\t")] as $records
+  | [$records[] | select(.[0] == "P") | .[1]] as $by_shebang
   | [$records[] | select(.[0] == "A")
       | {file: .[1], line: (.[2] | tonumber), comment_only: (.[3] == "1"), non_blank: (.[4] == "1"),
          comment: (.[5:] | join("\t") | sub("^\\s+"; "") | sub("\\s+$"; ""))}] as $lines
@@ -283,6 +313,7 @@ jq -n -R --arg table "$syntax_by_extension" --arg marker "$history_marker" \
             | if $n > 0 then $c / $n | rounded else 0 end),
           files: ($files | map({(.file): (.comments / .lines | rounded)}) | add // {})}),
      skipped: [$records[] | select(.[0] == "N") | .[1:] | join("\t") | select(. != "")
+       | select(. as $f | $by_shebang | any(. == $f) | not)
        | select(split("/") | last | (test("\\.") and ((split(".") | last | ascii_downcase) as $e
            | $exts | any(. == $e))) | not)] | sort}
   ' 2>/dev/null || unavailable "cannot build the report"
