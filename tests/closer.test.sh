@@ -132,7 +132,7 @@ fresh() {
     >"$api/pulls/$pr.json"
   jq -n --arg l "$label" '[{event: "labeled", label: {name: $l}, actor: {login: "owner"}, created_at: "2026-12-01T11:00:00Z"}]' \
     >"$api/issues/$pr/timeline.json"
-  jq -n '{role_name: "admin"}' >"$api/collaborators/owner/permission.json"
+  jq -n '{role_name: "admin", user: {login: "owner", permissions: {push: true}}}' >"$api/collaborators/owner/permission.json"
   jq -n '[{name: "README.md", type: "file"}]' >"$api/contents/.github/workflows.json"
   workflow ci.yml "$pr_workflow"
   runs '[["ci.yml", "completed", "success"]]'

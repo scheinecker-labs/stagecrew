@@ -104,9 +104,12 @@ comment in `scripts/`, `hooks/` or `tests/`.
   `syntax_check`, the `linter` and each test layer of `stagecrew.json` on the base branch and on
   the branch; a command that passes on the base and fails on the branch fails the round.
 - `scripts/merge-gate` lets a merge through only on the Critic's APPROVE of exactly the pull
-  request's head, or on the approval label added after the last push. The approver must have a
-  role with which GitHub allows a merge (`write`, `maintain` or `admin`); the gate requires the
-  right to merge on GitHub and nothing beyond it. The Closer runs it before it merges.
+  request's head, or on the approval label added after the last push. The approver must have the
+  right to push, as GitHub reports it for the approver (`.user.permissions.push` of the
+  collaborator permission); stagecrew keeps no list of roles, so a custom role GitHub lets push
+  passes, and the gate requires nothing beyond that right. `scripts/tester` asks the same of the
+  issue's author and last editor before it runs machine criteria. The Closer runs the gate before
+  it merges.
   `hooks/merge-gate-hook` applies the same gate to a merge command in a Claude Code session, as a
   guard against an accidental merge; it is best effort, and the gate itself is `scripts/merge-gate`.
 
