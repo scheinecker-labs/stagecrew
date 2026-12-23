@@ -267,6 +267,16 @@ expect shebangs "[.findings[] | select(.kind == \"comment-ratio\") | [.file, .de
 expect shebangs '.ratio.files | keys' '["became","bin/run-bash","kept","run-node","run-py","run-sh","tool.sh"]'
 expect shebangs '.skipped' '["plain","run-ruby"]'
 
+# Shebang records that together exceed the 128 KiB one environment string may hold still reach the
+# scan: 48 scripts under a path of about 3,000 bytes each.
+fixture many-shebangs
+deep=$(printf 'd%.0s' {1..240})
+deep=$deep/$deep/$deep/$deep/$deep/$deep/$deep/$deep/$deep/$deep/$deep/$deep
+mkdir -p "$repo/$deep"
+for n in {1..48}; do put "$deep/run-$n" '#!/bin/sh' 'a=1'; done
+smells many-shebangs
+expect many-shebangs '[(.ratio.files | length), .skipped]' '[48,[]]'
+
 # A limit written with a fractional zero, as 15.0, is the integer limit.
 fixture decimal-limit
 jq '.max_comment_percent = 15.0 | .max_file_lines = 2.0' "$root/stagecrew.json" >"$repo/stagecrew.json"

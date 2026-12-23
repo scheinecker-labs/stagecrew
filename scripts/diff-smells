@@ -101,8 +101,6 @@ scan_program='
   BEGIN {
     n = split(table, pairs, " ")
     for (i = 1; i <= n; i++) { split(pairs[i], kv, ":"); syntax_of[kv[1]] = kv[2] }
-    n = split(ENVIRON["shebang_records"], rows, "\n")
-    for (i = 1; i <= n; i++) if (split(rows[i], f, "\t") == 3) by_shebang[f[2]] = f[3]
   }
   function syntax_for(path,   base, ext) {
     base = path; sub(/.*\//, "", base)
@@ -155,7 +153,8 @@ scan_program='
       i++
     }
   }
-  /^diff --git / { header = 1; file = ""; next }
+  /^diff --git / { header = 1; patch = 1; file = ""; next }
+  !patch { if (split($0, f, "\t") == 3 && f[1] == "P") by_shebang[f[2]] = f[3]; next }
   header && /^\+\+\+ / {
     file = (substr($0, 5) == "/dev/null") ? "" : substr($0, 7); sub(/\t$/, "", file)
     syntax = (file == "") ? "" : syntax_for(file); next
@@ -171,9 +170,9 @@ scan_program='
     printf "A\t%s\t%d\t%d\t%d\t%s\n", file, line, (!blank && comment != "" && !code), !blank, comment
     line++
   }'
-# Usage: scan <shebang-records>; scans a patch on stdin, files without an extension by their P record.
-scan() { shebang_records=$1 awk -v table="$syntax_by_extension" -v expansion="$shell_expansion" "$scan_program"; }
-records=$(scan "$shebangs" 2>/dev/null <<<"$patch") || unavailable "cannot parse the diff"
+# Scans P records, then a patch, on stdin; stdin since one environment string is size-capped.
+scan() { awk -v table="$syntax_by_extension" -v expansion="$shell_expansion" "$scan_program"; }
+records=$(printf '%s%s\n' "$shebangs" "$patch" | scan 2>/dev/null) || unavailable "cannot parse the diff"
 
 # One record per added line, in any file, whose suppression directive has no reason,
 # "S file line directive".
@@ -237,9 +236,10 @@ comment_counts() {
   git -C "$repo" cat-file -e "$1:$2" 2>/dev/null || { echo 0 0; return; }
   syntax=''
   case ${3##*/} in *.*) ;; *) syntax=$(shebang_syntax "$1" "$2") || return ;; esac
-  { printf 'diff --git a/%s b/%s\n+++ b/%s\n@@ -0,0 +1 @@\n' "$3" "$3" "$3"
+  { printf 'P\t%s\t%s\n' "$3" "$syntax"
+    printf 'diff --git a/%s b/%s\n+++ b/%s\n@@ -0,0 +1 @@\n' "$3" "$3" "$3"
     git -C "$repo" cat-file blob "$1:$2" | sed 's/^/+/'; } |
-    scan "P"$'\t'"$3"$'\t'"$syntax" | awk -F '\t' '$1 == "A" { c += $4; n += $5 } END { print c + 0, n + 0 }'
+    scan | awk -F '\t' '$1 == "A" { c += $4; n += $5 } END { print c + 0, n + 0 }'
 }
 
 # One record per renamed file, "R old new", per file over max_file_lines that grew, "F file base head",
