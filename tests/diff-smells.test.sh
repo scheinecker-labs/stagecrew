@@ -256,6 +256,55 @@ put added.sh '# one' '# two' 'a=1'
 smells no-comment-limit
 expect no-comment-limit '[.findings[] | select(.kind == "comment-ratio")]' '[]'
 
+# Usage: stricter <name> <base-filter> <branch-filter>; the base commits this repository's
+# stagecrew.json edited by <base-filter>; the head edits it by <branch-filter> and adds added.sh, one
+# comment in two lines, and long.txt, four lines; uncommitted.
+stricter() {
+  fixture "$1"
+  jq "$2" "$root/stagecrew.json" >"$repo/stagecrew.json"
+  commit base-config
+  jq "$3" "$root/stagecrew.json" >"$repo/stagecrew.json"
+  put added.sh '# one' 'a=1'
+  put long.txt a b c d
+}
+
+# Usage: percent_filter <percent>; a jq filter setting max_comment_percent to <percent>, or removing
+# the field when <percent> is empty.
+percent_filter() {
+  if [ -n "$1" ]; then echo ".max_comment_percent = $1"; else echo 'del(.max_comment_percent)'; fi
+}
+
+# Usage: ratio_limit <name> <base-percent> <branch-percent> <limit>; on the stricter fixture with those
+# max_comment_percent values, empty for none, one comment-ratio finding for added.sh, at <limit>.
+ratio_limit() {
+  stricter "$1" "$(percent_filter "$2")" "$(percent_filter "$3")"
+  smells "$1"
+  expect "$1" '[.findings[] | select(.kind == "comment-ratio") | .detail]' \
+    "[\"50.0 % at head, 0.0 % at base, limit $4 %\"]"
+}
+
+# AC: the stricter max_comment_percent of base and branch applies, per field the lower value set:
+# base 15 and branch without the field, base 15 and branch 30, base without the field and branch 15
+# (limit 15), base 20 and branch 10 (limit 10).
+strict=15 lower=10
+ratio_limit base-only "$strict" '' "$strict"
+ratio_limit branch-higher "$strict" 30 "$strict"
+ratio_limit branch-only '' "$strict" "$strict"
+ratio_limit branch-lower 20 "$lower" "$lower"
+
+# AC: the base's max_file_lines applies where the branch sets none.
+stricter lines-base-only '.max_file_lines = 3' 'del(.max_file_lines)'
+smells "base 3 lines, branch without max_file_lines"
+expect "base 3 lines, branch without max_file_lines" "[.findings[] | select(.kind == $length) | .detail]" \
+  '["4 lines at head, 0 at base, limit 3"]'
+
+# AC: an invalid configuration at the base leaves the report unavailable, naming the base.
+stricter bad-base '.max_file_lines = 0' .
+commit head
+run "invalid base configuration" 3 "$smells" "$repo" HEAD~ HEAD
+one_line "invalid base configuration"
+[ "$err" = "${unavailable_prefix}config-check failed on HEAD~" ] || fail "invalid base configuration: stderr $err"
+
 # AC: --history-marker prints the pattern the history findings use, and exits 0.
 run history-marker 0 "$smells" --history-marker
 [ "$out" = "$(sed -n "s/^history_marker='\(.*\)'$/\1/p" "$smells")" ] || fail "history-marker: printed $out"
