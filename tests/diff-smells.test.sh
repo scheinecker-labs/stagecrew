@@ -240,6 +240,15 @@ smells comment-ratio
 expect comment-ratio "[.findings[] | select(.kind == \"comment-ratio\") | [.file, .line, .detail]]" \
   "[[\"added.ts\",null,\"50.0 % at head, 0.0 % at base, limit $percent %\"],[\"rose.sh\",null,\"25.0 % at head, 10.0 % at base, limit $percent %\"]]"
 
+# A limit written with a fractional zero, as 15.0, is the integer limit.
+fixture decimal-limit
+jq '.max_comment_percent = 15.0 | .max_file_lines = 2.0' "$root/stagecrew.json" >"$repo/stagecrew.json"
+put added.sh '# one' '# two' 'a=1'
+smells decimal-limit
+expect decimal-limit '[.findings[] | select(.file == "added.sh") | [.kind, .detail]]' \
+  '[["comment-ratio","66.7 % at head, 0.0 % at base, limit 15 %"],["file-length","3 lines at head, 0 at base, limit 2"]]'
+[ -z "$err" ] || fail "decimal-limit: stderr: $err"
+
 # AC: without max_comment_percent, no comment-ratio finding.
 fixture no-comment-limit
 cp "$root/stagecrew.json" "$repo/stagecrew.json"

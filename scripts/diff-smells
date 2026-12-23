@@ -48,8 +48,8 @@ git -C "$repo" merge-base "$base" "$head" >/dev/null 2>&1 || unavailable "no mer
 max_lines='' max_percent=''
 if [ -f "$repo/$config_name" ]; then
   config=$("$here/config-check" "$repo" 2>/dev/null) || unavailable "config-check failed on $repo"
-  max_lines=$(jq -r '.standards.max_file_lines // empty' <<<"$config")
-  max_percent=$(jq -r '.standards.max_comment_percent // empty' <<<"$config")
+  max_lines=$(jq -r '.standards.max_file_lines // empty | floor' <<<"$config")
+  max_percent=$(jq -r '.standards.max_comment_percent // empty | floor' <<<"$config")
 fi
 
 # Tool stderr is discarded so that exit 3 prints exactly the one unavailable line.

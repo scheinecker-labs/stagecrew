@@ -356,6 +356,7 @@ text=$(jq -r --argjson timeout "$timeout_s" --arg vacuous "$vacuous_class" \
   --arg untrusted "$untrusted_note" --arg criterion_fails "$criterion_class" --arg smells_unavailable "$smells_unavailable" \
   --argjson unchecked "$(jq -c --arg none "$no_check" 'map(select(.check == $none))' <<<"$rules")" '
   def cell: gsub("\\|"; "\\|");
+  def code: ("`" * (([scan("`+") | length] | max // 0) + 1)) as $f | if test("^`|`$") then "\($f) \(.) \($f)" else "\($f)\(.)\($f)" end;
   def mark: if .from_branch then " (from the branch)" else "" end;
   def side($e): if $e == 0 then "pass" elif $e == $to then "timeout after \($timeout) s"
     elif $e == $nx then "not executable" elif $e == $nf then "not found" else "exit \($e)" end;
@@ -382,7 +383,7 @@ text=$(jq -r --argjson timeout "$timeout_s" --arg vacuous "$vacuous_class" \
      (if $smells_unavailable == "" then empty else "diff-smells: unavailable — \($smells_unavailable)", "" end),
      (.findings[] | (if .rule then $by_rule[.rule] as $c
           | "\(.verdict) rule \(.rule | tojson): \(side($c.base_exit)) on base, \(side($c.branch_exit)) on the branch."
-        elif .file then "\(.verdict) `\(.file)`\(if .line then " line \(.line)" else "" end): \(.detail)."
+        elif .file then "\(.verdict) \(.file | code)\(if .line then " line \(.line)" else "" end): \(.detail | code)."
         elif .line then $by_line[.line | tostring] as $c
           | "\(.verdict) machine criterion on line \(.line): `\($c.command)` → \($c.expectation): \(if .class == $criterion_fails
             then "not met, exit \($c.exit)" else side($c.exit) end)."

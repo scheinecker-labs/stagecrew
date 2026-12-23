@@ -674,7 +674,8 @@ comment | grep -qxF '| `syntax_check (branch)` (from the branch) | pass | pass |
 
 # Usage: smells_fixture <name> <jq-filter>; base_repo passing on both refs, its stagecrew.json edited
 # by <jq-filter> and long.sh committed on dev; the branch grows long.sh to ten lines, adds noted.sh
-# with one comment in three lines and history.sh with one comment naming an issue in eight lines.
+# with one comment in three lines and history.sh with one comment naming an issue in a code span in
+# eight lines.
 smells_fixture() {
   base_repo "$1" "$passing"
   reconfigure "$1" "$2"
@@ -682,7 +683,7 @@ smells_fixture() {
   on_branch "$1"
   write "$1" long.sh '#!/usr/bin/env bash' 'a=x' 'b=x' 'c=x' 'd=x' 'e=x' 'f=x' 'g=x' 'h=x' 'i=x'
   write "$1" noted.sh '#!/usr/bin/env bash' '# what it does' 'a=x'
-  write "$1" history.sh '#!/usr/bin/env bash' 'a=x' '# see #12' 'b=x' 'c=x' 'd=x' 'e=x' 'f=x'
+  write "$1" history.sh '#!/usr/bin/env bash' 'a=x' '# see `#12`' 'b=x' 'c=x' 'd=x' 'e=x' 'f=x'
   finish "$1"
 }
 
@@ -691,11 +692,11 @@ smells_fixture() {
 # file-length.
 smells_fixture smells '.max_comment_percent = 15 | .max_file_lines = 8'
 tester_on smells 1
-expect "diff-smells: findings" .findings '[{"verdict":"FAIL","class":"comment-history","file":"history.sh","line":3,"detail":"#12 in: # see #12"},{"verdict":"FAIL","class":"file-length","file":"long.sh","line":null,"detail":"10 lines at head, 2 at base, limit 8"},{"verdict":"FAIL","class":"comment-ratio","file":"noted.sh","line":null,"detail":"33.3 % at head, 0.0 % at base, limit 15 %"}]'
+expect "diff-smells: findings" .findings '[{"verdict":"FAIL","class":"comment-history","file":"history.sh","line":3,"detail":"#12 in: # see `#12`"},{"verdict":"FAIL","class":"file-length","file":"long.sh","line":null,"detail":"10 lines at head, 2 at base, limit 8"},{"verdict":"FAIL","class":"comment-ratio","file":"noted.sh","line":null,"detail":"33.3 % at head, 0.0 % at base, limit 15 %"}]'
 expect "diff-smells: output" '[.diff_smells.ran, [.diff_smells.findings[] | [.file, .kind]]]' \
   '[true,[["history.sh","history"],["long.sh","file-length"],["noted.sh","comment-ratio"]]]'
-for line in 'FAIL `history.sh` line 3: #12 in: # see #12.' 'FAIL `long.sh`: 10 lines at head, 2 at base, limit 8.' \
-  'FAIL `noted.sh`: 33.3 % at head, 0.0 % at base, limit 15 %.'; do
+for line in 'FAIL `history.sh` line 3: `` #12 in: # see `#12` ``.' 'FAIL `long.sh`: `10 lines at head, 2 at base, limit 8`.' \
+  'FAIL `noted.sh`: `33.3 % at head, 0.0 % at base, limit 15 %`.'; do
   comment | grep -qxF "$line" || fail "diff-smells: comment lacks '$line': $(comment)"
 done
 recurrence smells

@@ -115,13 +115,14 @@ for line in 2 3 4 5 6 7; do has_line "comment-ratio marker $line" "tests/case.te
 plugin=$work/plugin
 mkdir -p "$plugin/tests/gates" "$plugin/scripts"
 cp "$gates/comment-ratio" "$plugin/tests/gates/"
-printf '%s\n' '#!/usr/bin/env bash' "echo 'marker-[0-9]+'" >"$plugin/scripts/diff-smells"
-chmod +x "$plugin/scripts/diff-smells"
+stub=$plugin/scripts/diff-smells
+printf '%s\n' '#!/usr/bin/env bash' "echo 'marker-[0-9]+'" >"$stub"
+chmod +x "$stub"
 repo=$(new_repo own-marker)
 put "$repo" tests/case.test.sh "#!/usr/bin/env bash" "# previously a loop" "# see marker-12"
 check "comment-ratio with the marker of diff-smells" 1 "$plugin/tests/gates/comment-ratio" "$repo"
 [ "$(grep ': history$' <<<"$out")" = "tests/case.test.sh:3: history" ] || fail "comment-ratio: not the marker of diff-smells: $out"
-rm "$plugin/scripts/diff-smells"
+rm "$stub"
 check "comment-ratio without diff-smells" 2 "$plugin/tests/gates/comment-ratio" "$repo"
 has_line "comment-ratio without diff-smells" "comment-ratio: no history marker from scripts/diff-smells"
 
