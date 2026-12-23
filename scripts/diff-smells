@@ -5,11 +5,12 @@
 #   ratio per file and in total. Comment syntax comes from the file extension (syntax_by_extension);
 #   other files are skipped for these. In every file: a suppression directive without a reason of
 #   reason_words words on its line, in a comment line above, or in a SuppressMessage Justification.
-#   Per file, by the standards of scripts/config-check <repo-path>: a rename; with max_file_lines a file
-#   over the limit at <head> with more lines than at <base>; with max_comment_percent a file whose
-#   comment lines over non-blank lines at <head> exceed the limit and the ratio at <base>, 0 for a file
-#   added. Prints {findings: [{file, line, kind, detail}], ratio: {total, files: {<file>: <ratio>}},
-#   skipped}; line is null for a whole-file finding. --history-marker prints history_marker.
+#   Per file: a rename; with max_file_lines a file over the limit at <head> with more lines than at
+#   <base>; with max_comment_percent a file whose comment lines over non-blank lines at <head> exceed
+#   the limit and the ratio at <base>, 0 for a file added. Of base and branch the stricter limit applies:
+#   per field the lower value scripts/config-check reads from stagecrew.json at <base> and at <repo-path>,
+#   so a branch cannot raise or drop its own. Prints {findings: [{file, line, kind, detail}], ratio:
+#   {total, files: {<file>: <ratio>}}, skipped}; line null: whole file. --history-marker prints history_marker.
 # Exit: 0 report printed, findings included; 3 unavailable, one line on stderr only.
 set -euo pipefail
 usage="usage: diff-smells <repo-path> <base> <head>"
@@ -45,12 +46,19 @@ for ref in "$base" "$head"; do
 done
 
 git -C "$repo" merge-base "$base" "$head" >/dev/null 2>&1 || unavailable "no merge base of $base and $head"
-max_lines='' max_percent=''
-if [ -f "$repo/$config_name" ]; then
-  config=$("$here/config-check" "$repo" 2>/dev/null) || unavailable "config-check failed on $repo"
-  max_lines=$(jq -r '.standards.max_file_lines // empty | floor' <<<"$config")
-  max_percent=$(jq -r '.standards.max_comment_percent // empty | floor' <<<"$config")
+configs=''
+if git -C "$repo" cat-file -e "$base:$config_name" 2>/dev/null; then
+  scratch=$(mktemp -d) || unavailable "cannot create a temporary directory"
+  trap 'rm -rf "$scratch"' EXIT
+  git -C "$repo" cat-file blob "$base:$config_name" >"$scratch/$config_name" 2>/dev/null ||
+    unavailable "cannot read $config_name at $base"
+  configs=$("$here/config-check" "$scratch" 2>/dev/null) || unavailable "config-check failed on $base"
 fi
+if [ -f "$repo/$config_name" ]; then
+  configs+=$'\n'$("$here/config-check" "$repo" 2>/dev/null) || unavailable "config-check failed on $repo"
+fi
+limit() { jq -rs --arg field "$1" 'map(.standards[$field] | values) | min // empty | floor' <<<"$configs"; }
+max_lines=$(limit max_file_lines) max_percent=$(limit max_comment_percent)
 
 # Tool stderr is discarded so that exit 3 prints exactly the one unavailable line.
 diff_failed="git diff $base...$head failed"

@@ -46,9 +46,9 @@
 #   on the branch or whose revert run ends in a timeout or is not found or not executable.
 # Recurrence: each FAIL or ERROR line of the comment is followed by "recurrence: tester/<class>",
 #   <class> from this list: command-fails rule-fails tests-removed tests-pass-without-change timeout not-executable not-found criterion-fails config-invalid file-length comment-ratio comment-history
-# diff-smells: scripts/diff-smells <repo-path> <merge base> <branch> runs once, after the layers; a
-#   file-length finding, and with the branch's max_comment_percent a comment-ratio or history finding,
-#   is a FAIL and in diff_smells.findings. On exit 3 the comment shows its stderr line; nothing counts.
+# diff-smells: scripts/diff-smells <repo-path> <merge base> <branch> runs once, after the layers; under the
+#   stricter limit of base and branch a file-length finding, and with max_comment_percent set on either a
+#   comment-ratio or history finding, is a FAIL and in diff_smells.findings. Exit 3: its stderr line shown, none counts.
 # Exit: 0 PASS; 1 FAIL; 2 ERROR; 3 unavailable (usage, a tool missing, an unreadable input, no
 #   pr_base or merge base, an empty syntax_check, rule check or layer command, scripts/config-check
 #   failing on the base, scripts/spec-check unavailable, the comment not posted), one line on stderr only.
@@ -232,8 +232,8 @@ smells_exit=0 smells_unavailable=''
 smells=$("$here/diff-smells" "$repo" "$merge_base" "$branch_sha" 2>"$work/smells.err") || smells_exit=$?
 if [ "$smells_exit" -eq 0 ]; then
   diff_smells=$(jq -c --argjson classes "$smell_classes" --argjson comment_kinds "$comment_smells" \
-    --argjson comment_limit "$(jq '.standards.max_comment_percent' <<<"$branch_config")" '
-    {ran: true, findings: [.findings[] | select($classes[.kind] and ($comment_limit != null or (IN($comment_kinds[]; .kind) | not)))
+    --argjson comment_limited "$(jq -s 'any(.[]; .standards.max_comment_percent != null)' <<<"$base_config$branch_config")" '
+    {ran: true, findings: [.findings[] | select($classes[.kind] and ($comment_limited or (IN($comment_kinds[]; .kind) | not)))
       | {file, line, kind, detail}]}' <<<"$smells") || unavailable "scripts/diff-smells printed no report"
 else
   smells_unavailable=$(head -n 1 "$work/smells.err")

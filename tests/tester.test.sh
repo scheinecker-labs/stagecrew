@@ -719,6 +719,19 @@ smells_fixture smells-unlimited .
 tester_on smells-unlimited 0
 expect "diff-smells without max_comment_percent" '[.verdict, .findings, .diff_smells]' '["PASS",[],{"ran":true,"findings":[]}]'
 
+# AC: a branch that removes max_comment_percent set on the base and adds a comment over the limit:
+# FAIL with class comment-ratio, the base's limit applying.
+base_repo smells-dropped "$passing"
+reconfigure smells-dropped '.max_comment_percent = 15'
+on_branch smells-dropped
+reconfigure smells-dropped 'del(.max_comment_percent)'
+write smells-dropped noted.sh '#!/usr/bin/env bash' '# what it does' 'a=x'
+finish smells-dropped
+tester_on smells-dropped 1
+expect "dropped max_comment_percent: findings" .findings \
+  '[{"verdict":"FAIL","class":"comment-ratio","file":"noted.sh","line":null,"detail":"33.3 % at head, 0.0 % at base, limit 15 %"}]'
+recurrence smells-dropped
+
 # AC: scripts/diff-smells unavailable, here because git diff refuses the repository's configuration:
 # its stderr line is in the comment and its findings count for nothing.
 smells_fixture smells-unavailable '.max_comment_percent = 15 | .max_file_lines = 8'
