@@ -231,11 +231,27 @@ lines_at() {
   git -C "$repo" cat-file blob "$1:$2" 2>/dev/null | awk 'END { print NR }'
 }
 
+# Usage: extension_syntax <path>; prints the syntax syntax_by_extension gives the extension of <path>.
+extension_syntax() {
+  local ext=${1##*/} pair
+  ext=${ext##*.}
+  for pair in $syntax_by_extension; do
+    [ "${pair%%:*}" != "${ext,,}" ] || { printf '%s' "${pair#*:}"; return 0; }
+  done
+}
+
 # Usage: comment_counts <rev> <path> <name>; prints "<comments> <non-blank lines>" of <path> at <rev> as <name>.
+# A <name> without an extension is read with the syntax of the extension of <path>, else of its shebang.
 comment_counts() {
   git -C "$repo" cat-file -e "$1:$2" 2>/dev/null || { echo 0 0; return; }
   syntax=''
-  case ${3##*/} in *.*) ;; *) syntax=$(shebang_syntax "$1" "$2") || return ;; esac
+  case ${3##*/} in
+    *.*) ;;
+    *) case ${2##*/} in
+      *.*) syntax=$(extension_syntax "$2") ;;
+      *) syntax=$(shebang_syntax "$1" "$2") || return ;;
+    esac ;;
+  esac
   { printf 'P\t%s\t%s\n' "$3" "$syntax"
     printf 'diff --git a/%s b/%s\n+++ b/%s\n@@ -0,0 +1 @@\n' "$3" "$3" "$3"
     git -C "$repo" cat-file blob "$1:$2" | sed 's/^/+/'; } |

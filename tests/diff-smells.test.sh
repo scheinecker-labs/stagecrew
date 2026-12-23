@@ -245,11 +245,19 @@ expect comment-ratio "[.findings[] | select(.kind == \"comment-ratio\") | [.file
 # shebang are skipped; tool.sh with a Python shebang keeps the syntax sh, where a hash after a
 # letter starts no comment.
 # The base ratio reads the shebang at the base: kept compares with its base ratio, became with 0.
+# A file renamed to a name without an extension keeps the syntax of its old extension at the base:
+# tool.py and deploy.sh lower their ratio as tool and deploy and give no comment-ratio finding.
 fixture shebangs
 jq --argjson p "$percent" '.max_comment_percent = $p' "$root/stagecrew.json" >"$repo/stagecrew.json"
 put kept '#!/bin/sh' '# one' 'a=1' 'b=2'
 put became 'a=1' '# one' 'b=2' 'c=3'
+put tool.py '# one' '# two' 'a = 1' 'b = 2'
+put deploy.sh '# one' 'a=1'
 commit shebangs
+git -C "$repo" mv tool.py tool
+git -C "$repo" mv deploy.sh deploy
+put tool '#!/usr/bin/env python3' '# one' '# two' 'a = 1' 'b = 2'
+put deploy '#!/bin/sh' '# one' 'a=1'
 mkdir "$repo/bin"
 put bin/run-bash '#!/usr/bin/env bash' '# see #7' 'a=1'
 put run-sh '#!/bin/sh' '# see #7' 'a=1'
@@ -264,7 +272,8 @@ smells shebangs
 expect shebangs "$history_at" '["bin/run-bash:2","run-node:2","run-py:2","run-sh:2"]'
 expect shebangs "[.findings[] | select(.kind == \"comment-ratio\") | [.file, .detail]]" \
   "[[\"became\",\"25.0 % at head, 0.0 % at base, limit $percent %\"],[\"bin/run-bash\",\"33.3 % at head, 0.0 % at base, limit $percent %\"],[\"kept\",\"40.0 % at head, 25.0 % at base, limit $percent %\"],[\"run-node\",\"33.3 % at head, 0.0 % at base, limit $percent %\"],[\"run-py\",\"33.3 % at head, 0.0 % at base, limit $percent %\"],[\"run-sh\",\"33.3 % at head, 0.0 % at base, limit $percent %\"],[\"tool.sh\",\"33.3 % at head, 0.0 % at base, limit $percent %\"]]"
-expect shebangs '.ratio.files | keys' '["became","bin/run-bash","kept","run-node","run-py","run-sh","tool.sh"]'
+expect shebangs '.ratio.files | keys' '["became","bin/run-bash","deploy","kept","run-node","run-py","run-sh","tool","tool.sh"]'
+expect shebangs "[.findings[] | select(.kind == $rename) | .detail]" '["deploy.sh -> deploy","tool.py -> tool"]'
 expect shebangs '.skipped' '["plain","run-ruby"]'
 
 # Shebang records that together exceed the 128 KiB one environment string may hold still reach the
