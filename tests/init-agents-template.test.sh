@@ -93,8 +93,9 @@ for phrase in "${lens_phrases[@]}"; do
   ! grep -qiF -- "$phrase" <<<"$review" || fail "Review rules repeats the Critic lens: $phrase"
 done
 
-# AC: the fixed sentences of SKILL.md, line breaks folded to spaces; the last three ask for a
-# check per rule, for the reason when there is none, and propose the build of a compiled language.
+# AC: the fixed sentences of SKILL.md, line breaks folded to spaces; the last four ask for a
+# check per rule, for the reason when there is none, propose the build of a compiled language, and
+# propose max_comment_percent with 15.
 flat=$(tr '\n' ' ' <"$skill_dir/SKILL.md" | tr -s ' ')
 for sentence in \
   'Ask one question about the test layers.' \
@@ -104,7 +105,8 @@ for sentence in \
   'Without `.github/workflows/`, the Closer merges without CI evidence.' \
   'For each rule the user names, ask for the command that checks it, and suggest one from what step 1 found: the linter, the analyzer settings, a test.' \
   'Without one, record `"check": "none"` and ask for the reason no tool can check it' \
-  'For a compiled language, propose the build with its analyzers as its own test layer, or, in step 5, as the check behind the rules it enforces.'; do
+  'For a compiled language, propose the build with its analyzers as its own test layer, or, in step 5, as the check behind the rules it enforces.' \
+  'In every repository, also propose `max_comment_percent` with 15 as the suggested default'; do
   [[ $flat == *"$sentence"* ]] || fail "init-agents SKILL.md lacks: $sentence"
 done
 

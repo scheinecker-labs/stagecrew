@@ -109,6 +109,22 @@ check "comment-ratio on history" 1 "$gates/comment-ratio" "$repo"
 for line in 2 3 4 5 6 7; do has_line "comment-ratio marker $line" "tests/case.test.sh:$line: history"; done
 [ "$(grep -c ': history$' <<<"$out")" -eq 6 ] || fail "comment-ratio: want 6 history findings, got: $out"
 
+# AC: comment-ratio takes its history pattern from scripts/diff-smells beside it: a copy of the gate
+# beside a diff-smells that prints another pattern reports that pattern only, and without a
+# diff-smells it exits 2.
+plugin=$work/plugin
+mkdir -p "$plugin/tests/gates" "$plugin/scripts"
+cp "$gates/comment-ratio" "$plugin/tests/gates/"
+printf '%s\n' '#!/usr/bin/env bash' "echo 'marker-[0-9]+'" >"$plugin/scripts/diff-smells"
+chmod +x "$plugin/scripts/diff-smells"
+repo=$(new_repo own-marker)
+put "$repo" tests/case.test.sh "#!/usr/bin/env bash" "# previously a loop" "# see marker-12"
+check "comment-ratio with the marker of diff-smells" 1 "$plugin/tests/gates/comment-ratio" "$repo"
+[ "$(grep ': history$' <<<"$out")" = "tests/case.test.sh:3: history" ] || fail "comment-ratio: not the marker of diff-smells: $out"
+rm "$plugin/scripts/diff-smells"
+check "comment-ratio without diff-smells" 2 "$plugin/tests/gates/comment-ratio" "$repo"
+has_line "comment-ratio without diff-smells" "comment-ratio: no history marker from scripts/diff-smells"
+
 repo=$(new_repo ratio-high)
 put "$repo" scripts/tool "#!/usr/bin/env bash" "# what it does" "echo a" "" "echo b"
 check "comment-ratio over the limit" 1 "$gates/comment-ratio" "$repo"

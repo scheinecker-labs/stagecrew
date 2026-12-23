@@ -35,19 +35,20 @@ allowed models are in `skills/work-issue/config-fields.json`.
    that checks it, and suggest one from what step 1 found: the linter, the analyzer settings, a
    test. With a command, the entry is `{"rule": ..., "check": <command>}`. Without one, record
    `"check": "none"` and ask for the reason no tool can check it: `{"rule": ..., "check":
-   "none", "reason": ...}`. In every repository, also propose a rule that limits comments, with
-   15 % of the lines of a changed file as the suggested default, and ask for the repository's own
-   form: a ratio, or a form such as "doc comments only on types, at most three lines". Record the
-   answer as a rule: with the repository's own check if it has one (a linter or analyzer rule),
-   else with `"check": "none"` and the reason `"diff-smells reports the ratio and the Critic
-   judges it"`. The answer is `rules`; with no rule named, there is no `rules`.
+   "none", "reason": ...}`. In every repository, also propose `max_comment_percent` with 15 as the
+   suggested default: with it set, the Tester fails a round in which a changed file's comment
+   ratio exceeds the limit and rises, or a comment with history is added. A repository that keeps
+   its own form, such as "doc comments only on types, at most three lines", records that form as
+   a rule, with its own check if it has one (a linter or analyzer rule), else with `"check":
+   "none"` and its reason. The answer is `rules` and `max_comment_percent`; with no rule named,
+   there is no `rules`, and with no limit accepted, no `max_comment_percent`.
 6. Ask whether the repository has a user interface. If so, ask for the command that starts the
    application in the foreground from the repository root, its base URL and the paths of the
    pages to open, and propose each from what step 1 found. The answer is `visual`,
    `{"start": ..., "url": ..., "pages": [...]}`; without a user interface, there is no `visual`.
 7. For a new file, write `<repo-path>/stagecrew.json`: the template with every field placeholder
    filled, plus the optional fields the user named in step 3, plus `test_layers` from step 4,
-   plus `visual` from step 6.
+   plus `max_comment_percent` from step 5, plus `visual` from step 6.
    Its `rules` holds one entry per rule from step 5, in the form the template shows for it, and
    is left out with no rule.
    Run `scripts/config-check <repo-path>`; on exit 2, list every missing and invalid field and do not

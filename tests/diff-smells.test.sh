@@ -219,6 +219,38 @@ commit bad-limit
 run "invalid max_file_lines" 3 "$smells" "$repo" HEAD~ HEAD
 one_line "invalid max_file_lines"
 
+# AC: max_comment_percent reports, per changed file, a whole-file comment ratio over the limit that
+# rose since the base: a file that rose, a file over the limit that did not rise, a file under the
+# limit, a new file over the limit; a renamed file compares with its old path.
+percent=20
+fixture comment-ratio
+jq --argjson p "$percent" '.max_comment_percent = $p' "$root/stagecrew.json" >"$repo/stagecrew.json"
+put rose.sh '#!/usr/bin/env bash' '# one' 'a=1' 'b=2' 'c=3' 'd=4' 'e=5' 'f=6' 'g=7' 'h=8'
+put steady.sh '# one' '# two' 'a=1' 'b=2'
+put under.py '# one' 'a = 1' 'b = 2' 'c = 3' 'd = 4' 'e = 5' 'f = 6' 'g = 7' 'h = 8' 'i = 9'
+put before.js '// one' '// two' 'let a = 1;'
+commit comment-ratio
+put rose.sh '#!/usr/bin/env bash' '# one' '# two' '# three' 'a=1' 'b=2' 'c=3' 'd=4' 'e=5' 'f=6' 'g=7' 'h=8'
+put steady.sh '# one' '# two' 'a=1' 'b=2' '' 'c=3' '# three' 'd=4'
+put under.py '# one' '' '# two' 'a = 1' 'b = 2' 'c = 3' 'd = 4' 'e = 5' 'f = 6' 'g = 7' 'h = 8' 'i = 9'
+put added.ts '// one' 'let a = 1;'
+put notes.txt '# one' '# two'
+git -C "$repo" mv before.js after.js
+smells comment-ratio
+expect comment-ratio "[.findings[] | select(.kind == \"comment-ratio\") | [.file, .line, .detail]]" \
+  "[[\"added.ts\",null,\"50.0 % at head, 0.0 % at base, limit $percent %\"],[\"rose.sh\",null,\"25.0 % at head, 10.0 % at base, limit $percent %\"]]"
+
+# AC: without max_comment_percent, no comment-ratio finding.
+fixture no-comment-limit
+cp "$root/stagecrew.json" "$repo/stagecrew.json"
+put added.sh '# one' '# two' 'a=1'
+smells no-comment-limit
+expect no-comment-limit '[.findings[] | select(.kind == "comment-ratio")]' '[]'
+
+# AC: --history-marker prints the pattern the history findings use, and exits 0.
+run history-marker 0 "$smells" --history-marker
+[ "$out" = "$(sed -n "s/^history_marker='\(.*\)'$/\1/p" "$smells")" ] || fail "history-marker: printed $out"
+
 # AC: a renamed file is reported as rename with both paths.
 fixture rename
 put before.sh 'a=x' 'b=y' 'c=z'

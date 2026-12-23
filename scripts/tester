@@ -11,8 +11,9 @@
 #   branch_exit, seconds}], layers: [{name, base_exit, branch_exit, base_count, branch_count,
 #   seconds, revert: {ran, reason, exit}}], revert_check: {test_files, reverted, assigned:
 #   {<layer>: [paths]}, unassigned: [paths]}, criteria: [{line, ok, exit}], criteria_skipped,
-#   findings: [{verdict, class, command}], outbound_removed}; seconds cover the base and the branch
-#   run; a layer finding names the layer, a criterion finding its line, a rule finding its rule.
+#   findings: [{verdict, class, command}], diff_smells: {ran, findings: [{file, line, kind, detail}]},
+#   outbound_removed}; seconds cover the base and the branch run; a layer finding names the layer, a
+#   criterion finding its line, a rule finding its rule, a diff-smells finding its file, line and detail.
 # Union: per kind, the scripts/config-check entries of the base, then each of the branch its list lacks:
 #   a command or layer by command, a rule by check, one with check "none" by text. A branch entry has
 #   from_branch true, is named "<name> (branch)" if its name is taken, and "(from the branch)" in the comment.
@@ -44,7 +45,10 @@
 #   the reason: wholly when the branch changes no test file or no other file; for a layer that fails
 #   on the branch or whose revert run ends in a timeout or is not found or not executable.
 # Recurrence: each FAIL or ERROR line of the comment is followed by "recurrence: tester/<class>",
-#   <class> from this list: command-fails rule-fails tests-removed tests-pass-without-change timeout not-executable not-found criterion-fails config-invalid
+#   <class> from this list: command-fails rule-fails tests-removed tests-pass-without-change timeout not-executable not-found criterion-fails config-invalid file-length comment-ratio comment-history
+# diff-smells: scripts/diff-smells <repo-path> <merge base> <branch> runs once, after the layers; a
+#   file-length finding, and with the branch's max_comment_percent a comment-ratio or history finding,
+#   is a FAIL and in diff_smells.findings. On exit 3 the comment shows its stderr line; nothing counts.
 # Exit: 0 PASS; 1 FAIL; 2 ERROR; 3 unavailable (usage, a tool missing, an unreadable input, no
 #   pr_base or merge base, an empty syntax_check, rule check or layer command, scripts/config-check
 #   failing on the base, scripts/spec-check unavailable, the comment not posted), one line on stderr only.
@@ -94,6 +98,8 @@ removed_class=tests-removed
 vacuous_class=tests-pass-without-change
 unassigned_name=unassigned
 criterion_class=criterion-fails
+smell_classes='{"file-length": "file-length", "comment-ratio": "comment-ratio", "history": "comment-history"}'
+comment_smells='["comment-ratio", "history"]'
 invalid_class=config-invalid
 config_name=stagecrew.json
 branch_mark=' (branch)'
@@ -151,7 +157,8 @@ case $config_exit in
 esac
 if [ "$config_exit" -ne 0 ]; then
   result=$(jq -nc --arg class "$invalid_class" --argjson problems "$problems" '{verdict: "FAIL", commands: [], rules: [],
-    layers: [], revert_check: null, criteria: [], criteria_skipped: $class, findings: [{verdict: "FAIL", class: $class, problems: $problems}]}')
+    layers: [], revert_check: null, criteria: [], criteria_skipped: $class,
+    findings: [{verdict: "FAIL", class: $class, problems: $problems}], diff_smells: {ran: false, findings: []}}')
   text=$(jq -r --arg file "$config_name" '.findings[] | "\(.verdict) `\($file)` on the branch: \(.problems | join("; ")).",
     "recurrence: tester/\(.class)"' <<<"$result")
   post "$result" "$text"
@@ -221,6 +228,19 @@ for ((i = 0; i < $(jq length <<<"$layers"); i++)); do
     --argjson bc "$(count "$work/base.log")" --argjson hc "$(count "$work/branch.log")" --argjson s "$seconds" \
     '. + [$e + {base_exit: $b, branch_exit: $h, base_count: $bc, branch_count: $hc, seconds: $s}]' <<<"$layer_results")
 done
+
+smells_exit=0 smells_unavailable=''
+smells=$("$here/diff-smells" "$repo" "$merge_base" "$branch_sha" 2>"$work/smells.err") || smells_exit=$?
+if [ "$smells_exit" -eq 0 ]; then
+  diff_smells=$(jq -c --argjson classes "$smell_classes" --argjson comment_kinds "$comment_smells" \
+    --argjson comment_limit "$(jq '.standards.max_comment_percent' <<<"$branch_config")" '
+    {ran: true, findings: [.findings[] | select($classes[.kind] and ($comment_limit != null or (IN($comment_kinds[]; .kind) | not)))
+      | {file, line, kind, detail}]}' <<<"$smells") || unavailable "scripts/diff-smells printed no report"
+else
+  smells_unavailable=$(head -n 1 "$work/smells.err")
+  [ -n "$smells_unavailable" ] || smells_unavailable="exit $smells_exit"
+  diff_smells='{"ran": false, "findings": []}'
+fi
 
 test_files=() other_files=()
 while IFS= read -r -d '' path; do
@@ -309,7 +329,8 @@ result=$(jq -nc --argjson commands "$results" --argjson rules "$rule_results" --
   --argjson layers "$layer_results" --argjson rc "$revert_check" \
   --argjson invocation "$invocation_classes" --arg fails "$fails_class" --arg removed "$removed_class" \
   --arg vacuous "$vacuous_class" --arg unassigned "$unassigned_name" --argjson criteria "$criteria" \
-  --arg skipped "$skipped" --arg criterion_fails "$criterion_class" '
+  --arg skipped "$skipped" --arg criterion_fails "$criterion_class" \
+  --argjson smells "$diff_smells" --argjson smell_classes "$smell_classes" '
   ($layers | map(select(.revert.ran))) as $reran
   | [(($commands + $layers)[] | $invocation[.branch_exit | tostring] as $class
       | if $class then {verdict: "ERROR", class: $class, command: .name}
@@ -324,14 +345,15 @@ result=$(jq -nc --argjson commands "$results" --argjson rules "$rule_results" --
       then {verdict: "FAIL", class: $vacuous, command: $unassigned} else empty end),
      ($criteria[] | $invocation[.exit | tostring] as $class
       | if $class then {verdict: "ERROR", class: $class, line}
-        elif .ok | not then {verdict: "FAIL", class: $criterion_fails, line} else empty end)] as $findings
+        elif .ok | not then {verdict: "FAIL", class: $criterion_fails, line} else empty end),
+     ($smells.findings[] | {verdict: "FAIL", class: $smell_classes[.kind], file, line, detail})] as $findings
   | {verdict: (if any($findings[]; .verdict == "ERROR") then "ERROR" elif $findings != [] then "FAIL" else "PASS" end),
      commands: $commands, rules: $rules, layers: $layers, revert_check: $rc, criteria: $criteria,
-     criteria_skipped: (if $skipped == "" then null else $skipped end), findings: $findings}')
+     criteria_skipped: (if $skipped == "" then null else $skipped end), findings: $findings, diff_smells: $smells}')
 text=$(jq -r --argjson timeout "$timeout_s" --arg vacuous "$vacuous_class" \
   --arg removed "$removed_class" --arg unassigned "$unassigned_name" --arg whole "$whole_reason" \
   --argjson to "$timeout_exit" --argjson nx "$not_executable_exit" --argjson nf "$not_found_exit" \
-  --arg untrusted "$untrusted_note" --arg criterion_fails "$criterion_class" \
+  --arg untrusted "$untrusted_note" --arg criterion_fails "$criterion_class" --arg smells_unavailable "$smells_unavailable" \
   --argjson unchecked "$(jq -c --arg none "$no_check" 'map(select(.check == $none))' <<<"$rules")" '
   def cell: gsub("\\|"; "\\|");
   def mark: if .from_branch then " (from the branch)" else "" end;
@@ -357,8 +379,10 @@ text=$(jq -r --argjson timeout "$timeout_s" --arg vacuous "$vacuous_class" \
       elif .criteria != [] then "| criterion line | command | expectation | result |", "|---|---|---|---|",
         (.criteria[] | "| \(.line) | `\(.command | cell)` | \(.expectation | cell) | \(if .ok then "met" else "not met" end) |"), ""
       else empty end),
+     (if $smells_unavailable == "" then empty else "diff-smells: unavailable — \($smells_unavailable)", "" end),
      (.findings[] | (if .rule then $by_rule[.rule] as $c
           | "\(.verdict) rule \(.rule | tojson): \(side($c.base_exit)) on base, \(side($c.branch_exit)) on the branch."
+        elif .file then "\(.verdict) `\(.file)`\(if .line then " line \(.line)" else "" end): \(.detail)."
         elif .line then $by_line[.line | tostring] as $c
           | "\(.verdict) machine criterion on line \(.line): `\($c.command)` → \($c.expectation): \(if .class == $criterion_fails
             then "not met, exit \($c.exit)" else side($c.exit) end)."

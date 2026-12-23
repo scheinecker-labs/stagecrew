@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Usage: tests/gates/comment-ratio [<repo-dir>] [--max <percent>]
 # Prints the comment ratio per script (a file starting with #!) in scripts/ and hooks/ and in total,
-# and <file>:<line>: history for a comment line in scripts/, hooks/ or tests/ with a history marker.
+# and <file>:<line>: history for a comment line in scripts/, hooks/ or tests/ matching the history
+# marker of scripts/diff-smells --history-marker, read beside this gate.
 # The total fails above <percent>, default_percent without --max.
-# Exit: 0 clean, 1 findings, 2 usage.
+# Exit: 0 clean, 1 findings, 2 usage or no history marker.
 set -euo pipefail
 default_percent=15
 usage() { echo "usage: comment-ratio [<repo-dir>] [--max <percent>]" >&2; exit 2; }
@@ -14,10 +15,12 @@ if [ "$#" -gt 0 ]; then
   [ "$#" -eq 2 ] && [ "$1" = --max ] && [[ $2 =~ ^[0-9]+$ ]] || usage
   max_percent=$((10#$2))
 fi
+case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
+history_marker=$("$here/../../scripts/diff-smells" --history-marker 2>/dev/null) && [ -n "$history_marker" ] ||
+  { echo "comment-ratio: no history marker from scripts/diff-smells" >&2; exit 2; }
 cd "$repo_dir" 2>/dev/null || usage
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || usage
 
-history_marker='\bround [0-9]+|\bpreviously\b|\bno longer\b|#[0-9]+|\badr\b|docs/adr'
 fail=0
 
 history=$({ git ls-files -z -- scripts hooks tests | xargs -0 -r grep -HnI --null -i -E -e "^[[:space:]]*#.*($history_marker)" -- 2>/dev/null || true; } |

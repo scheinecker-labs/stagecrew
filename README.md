@@ -72,19 +72,28 @@ unchecked; the scripted stages redact their texts at once.
 ### Superfluous comments
 
 `scripts/diff-smells` computes the comment-to-code ratio of the added lines, per file and in
-total, and the loop hands that report to the Critic, which judges it
-(`skills/work-issue/stages/critic.md`). It is a report, not a gate: no ratio blocks a merge on its
-own. It reads shell, Python, JavaScript, TypeScript and Go files. This repository holds its own
-scripts to a limit in CI: `tests/gates/comment-ratio` fails when the comment lines (the shebang
-excluded) exceed 15 percent of the non-blank lines of the scripts in `scripts/` and `hooks/`
-together.
+total, and the loop hands that report to the Critic (`skills/work-issue/stages/critic.md`). It
+reads shell, Python, JavaScript, TypeScript and Go files. A project sets its limit as
+`max_comment_percent` in `stagecrew.json`, an integer from 1 to 100; `/init-agents` proposes 15.
+With it set, `scripts/diff-smells` reports a `comment-ratio` finding for each changed file whose
+comment lines (the shebang excluded) exceed that percentage of its non-blank lines at the head and
+rose since the base, a file the branch adds counting 0 at the base. `scripts/tester` runs
+`scripts/diff-smells` once per round and turns each such finding into a FAIL with class
+`comment-ratio`, as it does with a `file-length` finding when `max_file_lines` is set. Whether a
+comment says why or only retells the code stays with the Critic. This repository also holds its
+own scripts to a limit in CI: `tests/gates/comment-ratio` fails when the comment lines exceed 15
+percent of the non-blank lines of the scripts in `scripts/` and `hooks/` together.
 
 ### History in comments
 
 `scripts/diff-smells` lists every added comment with a history marker: a review round,
-"previously", "no longer", an issue number or an ADR pointer. "No history in comments" is a point
-of the Critic's review in `skills/work-issue/stages/critic.md`. In this repository's own CI,
-`tests/gates/comment-ratio` fails on such a comment in `scripts/`, `hooks/` or `tests/`.
+"previously", "no longer", an issue number or an ADR pointer. The pattern is defined once, in
+`scripts/diff-smells`, and `scripts/diff-smells --history-marker` prints it. With
+`max_comment_percent` set, the Tester turns each such finding into a FAIL with class
+`comment-history`; without it, the finding stays a report, and "No history in comments" is a
+point of the Critic's review in `skills/work-issue/stages/critic.md`. In this repository's own CI,
+`tests/gates/comment-ratio` reads the same pattern from `scripts/diff-smells` and fails on such a
+comment in `scripts/`, `hooks/` or `tests/`.
 
 ### Rules a project sets but the AI does not keep
 
