@@ -8,6 +8,7 @@
   "deploy_command": "",
   "linter": "",
   "docs_command": "",
+  "max_comment_percent": 15,
   "models": {
     "validator": "sonnet",
     "implementer": "opus",

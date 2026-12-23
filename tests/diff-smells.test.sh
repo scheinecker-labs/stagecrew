@@ -206,7 +206,7 @@ expect added-twice "[.findings[] | select(.kind == $length) | .detail]" "[\"5 li
 
 # AC: without max_file_lines, no file-length finding.
 fixture no-limit
-cp "$root/stagecrew.json" "$repo/stagecrew.json"
+jq 'del(.max_file_lines, .max_comment_percent)' "$root/stagecrew.json" >"$repo/stagecrew.json"
 commit no-limit
 put grow.txt 'a' 'b' 'c' 'd' 'e'
 smells no-limit
@@ -251,7 +251,7 @@ expect decimal-limit '[.findings[] | select(.file == "added.sh") | [.kind, .deta
 
 # AC: without max_comment_percent, no comment-ratio finding.
 fixture no-comment-limit
-cp "$root/stagecrew.json" "$repo/stagecrew.json"
+jq 'del(.max_file_lines, .max_comment_percent)' "$root/stagecrew.json" >"$repo/stagecrew.json"
 put added.sh '# one' '# two' 'a=1'
 smells no-comment-limit
 expect no-comment-limit '[.findings[] | select(.kind == "comment-ratio")]' '[]'
