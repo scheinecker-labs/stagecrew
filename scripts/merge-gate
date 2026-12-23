@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Usage: scripts/merge-gate <repo> <pr>
 # Passes on the label path or, when that fails, on the loop path. Label path: the PR carries
-#   labels.merge_approved of skills/work-issue/config-fields.json, added after its last push by an
-#   actor with a permitted role; the last push is the newest workflow run's creation, else the head's
-#   committer date. Loop path: the PR body has a line "Closes #<n>" (the first counts), and the latest
-#   comment on issue <n> whose first line starts with "## [stage:critic] " has the first line
-#   "## [stage:critic] APPROVE", a line "head-sha: <sha>" (the first counts) naming the PR head, and
-#   an author with a permitted role; it compares no times. Prints one JSON object; a pass names its path.
+#   labels.merge_approved of skills/work-issue/config-fields.json, added after its last push (the newest
+#   workflow run's creation, else the head's committer date) by an actor with a permitted role. Loop
+#   path: the first "Closes #<n>" line of the PR body names issue <n>; its latest comment whose first line
+#   starts with "## [stage:critic] " is "## [stage:critic] APPROVE", has a first "head-sha: <sha>" line
+#   naming the PR head and an author with a permitted role; it compares no times. Permitted: the roles
+#   that may merge on GitHub, nothing beyond that right. Prints one JSON object; a pass names its path.
 # Exit: 0 pass; 2 refused on both paths, the label path's reason in .reason and the loop path's in
 #   .loop_reason, on stderr as one line "label: <reason>; loop: <reason>"; 3 unavailable (usage, the
 #   PR read, or a read of the label path once the label is present), one line on stderr. A failed
@@ -14,7 +14,7 @@
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 fields=$here/../skills/work-issue/config-fields.json
-permitted_roles='["admin","maintain"]'
+permitted_roles='["write","maintain","admin"]'
 close_keyword=Closes
 critic_heading='## [stage:critic] '
 approve_verdict=APPROVE
