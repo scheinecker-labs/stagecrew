@@ -26,11 +26,11 @@
 #   line, "total" adds the numbers after "total:", in any case, over all matching lines, "lines"
 #   counts the matching lines. No match: null, reported as unknown, not a FAIL.
 # Machine criteria: the issue's body, author and last editor come from one gh api graphql call, the
-#   role of each login from gh api repos/<slug>/collaborators/<login>/permission. When all have one
-#   of permitted_roles, each machine: criterion (by scripts/spec-check) runs once in <repo-path>, a
-#   run as a layer run: "exit <n>" is met by that exit, "prints" by the trimmed stdout and stderr
-#   equal to the text, "contains" by the text in them. Otherwise none runs, criteria_skipped names
-#   the reason (else null) and the comment says so.
+#   .user.permissions.push of each login from gh api repos/<slug>/collaborators/<login>/permission,
+#   as GitHub reports it; no list of roles is kept. When each is true, each machine: criterion (by
+#   scripts/spec-check) runs once in <repo-path>, a run as a layer run: "exit <n>" is met by that exit,
+#   "prints" by the trimmed stdout and stderr equal to the text, "contains" by the text in them.
+#   Otherwise none runs, criteria_skipped names the reason (else null) and the comment says so.
 # ERROR: a branch run or a criterion run was not found or not executable (126, 127) or hit the
 #   timeout, STAGECREW_TESTER_TIMEOUT_S seconds per run, a run killed after the grace period included.
 #   FAIL: a command, a rule's check or a layer passes on base and fails on the branch; a layer's
@@ -103,7 +103,6 @@ comment_smells='["comment-ratio", "history"]'
 invalid_class=config-invalid
 config_name=stagecrew.json
 branch_mark=' (branch)'
-permitted_roles='["write","maintain","admin"]'
 login_pattern='^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$'
 untrusted_note='machine criteria not run: issue text not from a collaborator'
 issue_query='query($owner: String!, $name: String!, $number: Int!) {
@@ -289,17 +288,18 @@ revert_check=$(jq -c --argjson reverted "$reverted" '$ARGS.positional as $t
 
 # Usage: read_issue; writes the issue body to $work/body.md, or sets skipped to the reason it is not trusted.
 read_issue() {
-  local facts who login role
+  local facts who login push role
   facts=$(cd "$repo" && gh api -f query="$issue_query" -F owner='{owner}' -F name='{repo}' -F number="$issue" graphql 2>/dev/null \
     | jq -ce '.data.repository.issue | select((.body | type) == "string" and (.author.login | type) == "string")
       | {body, logins: [["author", .author.login], (.editor.login // empty | ["last editor", .])]}' 2>/dev/null) \
     || { skipped="the body and the author of issue $issue cannot be read"; return 0; }
   while IFS=$'\t' read -r who login; do
     [[ $login =~ $login_pattern ]] || { skipped="the $who is not a login: '$login'"; return 0; }
-    role=$(cd "$repo" && gh api "repos/{owner}/{repo}/collaborators/$login/permission" 2>/dev/null \
-      | jq -er '.role_name | strings' 2>/dev/null) || { skipped="the role of the $who $login cannot be read"; return 0; }
-    jq -ne --arg r "$role" --argjson ok "$permitted_roles" 'any($ok[]; . == $r)' >/dev/null \
-      || { skipped="the $who $login has the role $role"; return 0; }
+    read -r push role < <(cd "$repo" && gh api "repos/{owner}/{repo}/collaborators/$login/permission" 2>/dev/null \
+      | jq -er 'select((.user.permissions.push | type) == "boolean" and (.role_name | type) == "string")
+        | "\(.user.permissions.push) \(.role_name)"' 2>/dev/null) \
+      || { skipped="the permission of the $who $login cannot be read"; return 0; }
+    [ "$push" = true ] || { skipped="the $who $login has no push permission (role $role)"; return 0; }
   done < <(jq -r '.logins[] | @tsv' <<<"$facts")
   jq -j .body <<<"$facts" >"$work/body.md"
 }

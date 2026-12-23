@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Usage: scripts/merge-gate <repo> <pr>
 # Passes on the label path or, when that fails, on the loop path. Label path: the PR carries
-#   labels.merge_approved of skills/work-issue/config-fields.json, added after its last push by an
-#   actor with a permitted role; the last push is the newest workflow run's creation, else the head's
-#   committer date. Loop path: the PR body has a line "Closes #<n>" (the first counts), and the latest
-#   comment on issue <n> whose first line starts with "## [stage:critic] " has the first line
-#   "## [stage:critic] APPROVE", a line "head-sha: <sha>" (the first counts) naming the PR head, and
-#   an author with a permitted role; it compares no times. Prints one JSON object; a pass names its path.
+#   labels.merge_approved of skills/work-issue/config-fields.json, added after its last push (the newest
+#   workflow run's creation, else the head's committer date) by an actor with push permission. Loop
+#   path: the first "Closes #<n>" line of the PR body names issue <n>; its latest comment whose first line
+#   starts with "## [stage:critic] " is "## [stage:critic] APPROVE", has a first "head-sha: <sha>" line
+#   naming the PR head and an author with push permission; it compares no times. Push permission is
+#   .user.permissions.push of gh api repos/<repo>/collaborators/<login>/permission, as GitHub reports
+#   it; no list of roles is kept, role_name is only reported. Prints one JSON object; a pass names its path.
 # Exit: 0 pass; 2 refused on both paths, the label path's reason in .reason and the loop path's in
 #   .loop_reason, on stderr as one line "label: <reason>; loop: <reason>"; 3 unavailable (usage, the
 #   PR read, or a read of the label path once the label is present), one line on stderr. A failed
@@ -14,7 +15,6 @@
 set -euo pipefail
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 fields=$here/../skills/work-issue/config-fields.json
-permitted_roles='["admin","maintain"]'
 close_keyword=Closes
 critic_heading='## [stage:critic] '
 approve_verdict=APPROVE
@@ -29,7 +29,6 @@ slug=$1 pr=$2
 [[ $pr =~ ^[1-9][0-9]*$ ]] || unavailable "not a PR number: '$pr'"
 for tool in gh jq; do command -v "$tool" >/dev/null 2>&1 || unavailable "$tool not found"; done
 label=$(jq -er '.labels.merge_approved | strings' "$fields" 2>/dev/null) || unavailable "no labels.merge_approved in $fields"
-roles_text=$(jq -r 'join(", ")' <<<"$permitted_roles")
 
 pr_facts=$(gh api "repos/$slug/pulls/$pr" 2>/dev/null | jq -ce --arg l "$label" --arg k "$close_keyword" '
   select((.labels | type) == "array" and (.head.sha | type) == "string")
@@ -39,13 +38,16 @@ pr_facts=$(gh api "repos/$slug/pulls/$pr" 2>/dev/null | jq -ce --arg l "$label" 
 head=$(jq -r .head <<<"$pr_facts")
 [[ $head =~ ^[0-9a-f]{40}$ ]] || unavailable "not a head SHA: '$head'"
 
-# Usage: role_of <login>; prints the login's role on the repository.
-role_of() { gh api "repos/$slug/collaborators/$1/permission" 2>/dev/null | jq -er '.role_name | strings' 2>/dev/null; }
-permitted() { jq -ne --arg r "$1" --argjson ok "$permitted_roles" 'any($ok[]; . == $r)' >/dev/null; }
+# Usage: permission_of <login>; prints "<push> <role>": whether GitHub lets the login push, and its role_name.
+permission_of() {
+  gh api "repos/$slug/collaborators/$1/permission" 2>/dev/null \
+    | jq -er 'select((.user.permissions.push | type) == "boolean" and (.role_name | type) == "string")
+      | "\(.user.permissions.push) \(.role_name)"' 2>/dev/null
+}
 
 # Usage: label_path; prints the pass and exits 0, or returns with label_reason set.
 label_path() {
-  local run_time pushed push_source facts actor role
+  local run_time pushed push_source facts actor push role
   jq -e .labelled <<<"$pr_facts" >/dev/null || { label_reason="label $label is missing"; return 0; }
   # The push time: CI starts a workflow run on every push, readable with Actions access; else the committer date.
   run_time=$(gh api --paginate "repos/$slug/actions/runs?head_sha=$head" 2>/dev/null \
@@ -70,8 +72,8 @@ label_path() {
   }
   actor=$(jq -r .actor <<<"$facts")
   [[ $actor =~ $login_pattern ]] || unavailable "not a login: '$actor'"
-  role=$(role_of "$actor") || unavailable "cannot read the permission of $actor"
-  permitted "$role" || { label_reason="$actor added label $label with role $role, not one of $roles_text"; return 0; }
+  read -r push role < <(permission_of "$actor") || unavailable "cannot read the permission of $actor"
+  [ "$push" = true ] || { label_reason="$actor added label $label: $actor has no push permission on $slug (role $role)"; return 0; }
   jq -c --arg l "$label" --arg r "$role" --arg h "$head" --arg p "$pushed" --arg s "$push_source" \
     '{pass: true, path: "label", label: $l, actor, role: $r, labeled_at, head: $h, last_push: $p, push_source: $s}' <<<"$facts"
   exit 0
@@ -79,7 +81,7 @@ label_path() {
 
 # Usage: loop_path; prints the pass and exits 0, or returns with loop_reason set.
 loop_path() {
-  local issue critic at reviewed actor role
+  local issue critic at reviewed actor push role
   issue=$(jq -r .issue <<<"$pr_facts")
   [ -n "$issue" ] || { loop_reason="PR $pr has no line \"$close_keyword #<n>\""; return 0; }
   critic=$(gh api --paginate "repos/$slug/issues/$issue/comments" 2>/dev/null \
@@ -100,8 +102,9 @@ loop_path() {
     || { loop_reason="the critic $approve_verdict on issue $issue ($at) names $head_key $reviewed, not the PR head $head"; return 0; }
   actor=$(jq -r .latest.login <<<"$critic")
   [[ $actor =~ $login_pattern ]] || { loop_reason="the author of the critic $approve_verdict on issue $issue is not a login"; return 0; }
-  role=$(role_of "$actor") || { loop_reason="cannot read the permission of $actor"; return 0; }
-  permitted "$role" || { loop_reason="$actor posted the critic $approve_verdict on issue $issue with role $role, not one of $roles_text"; return 0; }
+  read -r push role < <(permission_of "$actor") || { loop_reason="cannot read the permission of $actor"; return 0; }
+  [ "$push" = true ] \
+    || { loop_reason="$actor posted the critic $approve_verdict on issue $issue: $actor has no push permission on $slug (role $role)"; return 0; }
   jq -nc --arg l "$label" --arg a "$actor" --arg r "$role" --argjson i "$issue" --arg c "$at" --arg h "$head" \
     '{pass: true, path: "loop", label: $l, actor: $a, role: $r, issue: $i, comment_at: $c, head: $h}'
   exit 0

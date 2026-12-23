@@ -62,10 +62,19 @@ pr() {
   jq -n --argjson n "$number" --arg r "$repo" '{number: $n, url: "https://github.com/\($r)/pull/\($n)"}' >"$GH_STUB_DIR/pr-view.json"
 }
 
-# Usage: role <login> <role>; the actor's permission on the repository.
+# Usage: role <login> <role> [<push>]; the actor's permission on the repository, as GitHub reports it:
+# the role name and whether the actor may push (default true).
 role() {
   mkdir -p "$GH_STUB_DIR/api/repos/$repo/collaborators/$1"
-  jq -n --arg r "$2" '{permission: "write", role_name: $r}' >"$GH_STUB_DIR/api/repos/$repo/collaborators/$1/permission.json"
+  jq -n --arg r "$2" --argjson p "${3:-true}" \
+    '{permission: (if $p then "write" else "read" end), role_name: $r, user: {login: "actor", permissions: {push: $p}}}' \
+    >"$GH_STUB_DIR/api/repos/$repo/collaborators/$1/permission.json"
+}
+
+# Usage: no_push_field <login>; a permission response without .user.permissions.
+no_push_field() {
+  mkdir -p "$GH_STUB_DIR/api/repos/$repo/collaborators/$1"
+  jq -n '{permission: "write", role_name: "write", user: {login: "actor"}}' >"$GH_STUB_DIR/api/repos/$repo/collaborators/$1/permission.json"
 }
 
 # Usage: runs <number> <created-at>...; the workflow runs of the PR's head, none when no time is given.
@@ -186,10 +195,20 @@ says "no workflow run, label before the commit" "older than the last push ($push
 fresh writer
 pr 5 "[\"$label\"]" "$(labeled dev-b "$after")"
 runs 5 "$pushed"
-role dev-b write
-run "actor with write" 2 "$gate" "$repo" 5
-says "actor with write" "dev-b added label $label with role write, not one of admin, maintain"
-expect "actor with write" .pass false
+# AC: push true passes whatever the role is called; push false is refused; no push field is unreadable.
+for permitted in write maintain admin release-manager; do
+  role dev-b "$permitted"
+  run "AC 1: label by $permitted with push" 0 "$gate" "$repo" 5
+  expect "AC 1: label by $permitted with push" '[.pass, .path, .actor, .role]' "[true,\"label\",\"dev-b\",\"$permitted\"]"
+done
+role dev-b triage false
+run "AC 1: label by triage without push" 2 "$gate" "$repo" 5
+says "AC 1: label by triage without push" "dev-b added label $label: dev-b has no push permission on $repo (role triage)"
+expect "AC 1: label by triage without push" .pass false
+no_push_field dev-b
+run "AC 1: label: permission without push field" 3 "$gate" "$repo" 5
+says "AC 1: label: permission without push field" "cannot read the permission of dev-b"
+[ -z "$out" ] || fail "AC 1: label: permission without push field: stdout is $out"
 
 fresh no-pr
 run "PR read fails" 3 "$gate" "$repo" 5
@@ -293,9 +312,19 @@ fresh loop-writer
 pr 8 '[]'
 body 8 "$closes"
 comments 7 "$(comment "$approve" dev-b "$after" "$head8")"
-role dev-b write
-run "loop: APPROVE by write" 2 "$gate" "$repo" 8
-says "loop: APPROVE by write" "loop: dev-b posted the critic APPROVE on issue 7 with role write, not one of admin, maintain"
+for permitted in write maintain admin release-manager; do
+  role dev-b "$permitted"
+  run "AC 1: loop: APPROVE by $permitted with push" 0 "$gate" "$repo" 8
+  expect "AC 1: loop: APPROVE by $permitted with push" '[.pass, .path, .actor, .role]' "[true,\"loop\",\"dev-b\",\"$permitted\"]"
+done
+role dev-b triage false
+run "AC 1: loop: APPROVE by triage without push" 2 "$gate" "$repo" 8
+says "AC 1: loop: APPROVE by triage without push" \
+  "loop: dev-b posted the critic APPROVE on issue 7: dev-b has no push permission on $repo (role triage)"
+expect "AC 1: loop: APPROVE by triage without push" .pass false
+no_push_field dev-b
+run "AC 1: loop: permission without push field" 2 "$gate" "$repo" 8
+says "AC 1: loop: permission without push field" "loop: cannot read the permission of dev-b"
 
 fresh loop-no-closes
 pr 8 '[]'

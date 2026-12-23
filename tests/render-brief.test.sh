@@ -116,10 +116,15 @@ says "critic: machine criteria on evidence" "$critic" \
   'judge the `test` and `judgment` criteria.' \
   "A check that misses its criterion's wording is a note for the issue's author, not a REVISE item." \
   'Machine criteria the Tester skipped you check yourself.'
+# AC: step 5 of the rendered Tester brief asks GitHub for the push right and names no role.
 says "tester: machine criteria by hand" "$work/out/tester-round-1.md" \
-  'Only when each has `write`, `maintain` or `admin`, run once in `/tmp/example-worktree`' \
+  '`.user.permissions.push` of each login from' \
+  '`gh api repos/example/project/collaborators/<login>/permission`, as GitHub reports it. Only when each is `true`, run once in `/tmp/example-worktree`' \
   'a criterion run misses its expectation (`criterion-fails`)' \
   '`machine criteria not run: issue text not from a collaborator`'
+step_5=$(sed -n '/^5\. Machine criteria/,/^6\. /p' "$work/out/tester-round-1.md")
+[ -n "$step_5" ] || fail "tester: no step 5 in the rendered brief"
+! grep -qwE 'write|maintain|admin|triage|role' <<<"$step_5" || fail "tester: step 5 names a role: $step_5"
 # AC: the rendered Implementer brief lists the rules with their checks, and the rendered Critic
 # brief carries the three rules for them.
 grep -qF "$(jq -c .rules "$root/stagecrew.json")" "$impl" || fail "implementer: the rules are not listed: $(grep -n rule "$impl")"

@@ -31,10 +31,10 @@ You run on `{{model}}` at effort `{{effort}}`.
    when the branch changes no test file or no other file. A revert run not found, not executable
    or out of time proves nothing: skipped, with that reason.
 5. Machine criteria: read the issue's body, author and last editor in one `gh api graphql` call
-   (`repository.issue`), the role of each login from
-   `gh api repos/{{slug}}/collaborators/<login>/permission`. Only when each has `write`,
-   `maintain` or `admin`, run once in `{{worktree}}`, as a layer run, each `machine` criterion
-   that `{{plugin_dir}}/scripts/spec-check` lists, and note met or not. Otherwise run none.
+   (`repository.issue`), and `.user.permissions.push` of each login from
+   `gh api repos/{{slug}}/collaborators/<login>/permission`, as GitHub reports it. Only when each
+   is `true`, run once in `{{worktree}}`, as a layer run, each `machine` criterion that
+   `{{plugin_dir}}/scripts/spec-check` lists, and note met or not. Otherwise run none.
 6. Verdict:
    - **ERROR**: a branch or criterion run could not be invoked: not found (127), not executable
      (126), or out of time. ERROR outranks FAIL.

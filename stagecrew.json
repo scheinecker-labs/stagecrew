@@ -43,6 +43,11 @@
       "reason": "the Critic judges whether the issue asks for the raise"
     },
     {
+      "rule": "Permission checks ask GitHub: who may act is decided by the permission GitHub reports for that act, never by a list of roles of this repository's own",
+      "check": "none",
+      "reason": "the Critic judges whether a check of who may act asks GitHub"
+    },
+    {
       "rule": "Code comments state what and why; never history, review rounds, issue numbers or ADR pointers",
       "check": "none",
       "reason": "diff-smells reports facts the Critic judges"
