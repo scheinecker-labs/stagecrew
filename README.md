@@ -11,7 +11,10 @@ You describe a change as an issue; stagecrew builds it, checks it and merges it.
 
 - `/init-agents` prepares a repository once. It writes `stagecrew.json` (branches, the commands
   that check the code, the test layers, the model per stage, the hard gates) and `AGENTS.md` (the
-  repository's conventions and review rules).
+  repository's conventions and review rules). It proposes the rules the repository keeps, among
+  them one on code size and, with a user interface, one on styling and one on components, and runs
+  each new rule's check once. In a repository that already has `stagecrew.json`, it appends only
+  the rules you confirm.
 - `/create-issue` turns an idea into an issue with acceptance criteria, the files to touch, a test
   plan and an out-of-scope list. `scripts/spec-check` checks its structure before it is filed.
 - `/work-issue` runs one issue through Validator, Implementer, Tester, Critic and Closer. Every
@@ -134,8 +137,10 @@ behaviour criterion, and the Critic checks that each criterion is tested at the 
 
 ### Code longer or more complicated than the task needs
 
-No script measures this. It rests on the Critic's brief (`skills/work-issue/stages/critic.md`): no
-abstraction with a single implementation, and nothing the criteria do not require. A defect in
+No script of stagecrew measures this. `/init-agents` proposes a rule on code size with a check the
+repository names, which the Tester runs like every rule. Beyond that, it rests on the Critic's
+brief (`skills/work-issue/stages/critic.md`): no abstraction with a single implementation, and
+nothing the criteria do not require. A defect in
 behaviour the diff adds and no criterion asks for is a REVISE item to remove that behaviour, never
 to fix or extend it. The spec bounds the work from the other side:
 `/create-issue` writes an out-of-scope list into every issue (`skills/create-issue/SKILL.md`).
@@ -167,12 +172,22 @@ install the plugin:
 
 Then run `/init-agents` in the repository you want stagecrew to work on.
 
+Rules you keep in many repositories can live in `/etc/stagecrew/rules.json`, an optional file of
+the machine: a JSON list of entries in the form of `rules` in `stagecrew.json`. `/init-agents`
+proposes each entry with its check; you confirm, change or drop it. It never writes the file, and
+stagecrew installs no tool for a check. One entry:
+
+```json
+[{"rule": "No secrets in the repository", "check": "make leak-scan"}]
+```
+
 To try unreleased work, install from the `dev` channel as [docs/RELEASING.md](docs/RELEASING.md) describes.
 
 ## Commands
 
-- `/init-agents`: inspect the repository, ask one question about its test layers, and write
-  `stagecrew.json` and `AGENTS.md`.
+- `/init-agents`: inspect the repository, ask about its test layers and the rules it keeps, and
+  write `stagecrew.json` and `AGENTS.md`; an existing `stagecrew.json` gains only the confirmed
+  rules.
 - `/create-issue <idea>`: turn an idea into a specified issue, checked by `scripts/spec-check`
   before it is filed.
 - `/work-issue <issue>`: run one issue through the five stages to a merged pull request.
