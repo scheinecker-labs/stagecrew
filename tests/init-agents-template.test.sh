@@ -93,9 +93,9 @@ for phrase in "${lens_phrases[@]}"; do
   ! grep -qiF -- "$phrase" <<<"$review" || fail "Review rules repeats the Critic lens: $phrase"
 done
 
-# AC: the fixed sentences of SKILL.md, line breaks folded to spaces; the last four ask for a
-# check per rule, for the reason when there is none, propose the build of a compiled language, and
-# propose max_comment_percent with 15.
+# AC: the fixed sentences of SKILL.md, line breaks folded to spaces: the test layers, a check per
+# rule, max_comment_percent with 15, then the machine's rules file, the code size rule, the one run
+# of each new check, appending to an existing stagecrew.json, and the two interface rules.
 flat=$(tr '\n' ' ' <"$skill_dir/SKILL.md" | tr -s ' ')
 for sentence in \
   'Ask one question about the test layers.' \
@@ -106,7 +106,34 @@ for sentence in \
   'For each rule the user names, ask for the command that checks it, and suggest one from what step 1 found: the linter, the analyzer settings, a test.' \
   'Without one, record `"check": "none"` and ask for the reason no tool can check it' \
   'For a compiled language, propose the build with its analyzers as its own test layer, or, in step 5, as the check behind the rules it enforces.' \
-  'In every repository, also propose `max_comment_percent` with 15 as the suggested default'; do
+  'In every repository, also propose `max_comment_percent` with 15 as the suggested default' \
+  '`/etc/stagecrew/rules.json` is an optional file of the machine with the owner'"'"'s own rules: a JSON list of entries in the form of `rules`.' \
+  'When it exists, propose each entry with its check; the user confirms, changes or drops it.' \
+  'When it is not such a list, say so and go on without it.' \
+  'When it does not exist, go on without it. Never write the file.' \
+  'In every repository, also propose a rule on code size, next to the one on comments.' \
+  'no function longer than 60 lines or with more than 15 branches' \
+  'at most 3 % duplicated lines' \
+  'no unused import' \
+  'and old code may not get worse.' \
+  'Leave it out when a rule of the machine'"'"'s file covers code size.' \
+  'Name no tool and no command as the one to use; stagecrew installs nothing.' \
+  'write no check script and change no linter configuration' \
+  'Run the check of each new rule of steps 5 and 6 once in the checkout and say what came out' \
+  'When a rule'"'"'s command does not exist in the checkout yet, do not run it and say: `The check <command> does not exist yet; write it before the first loop that should report this rule.`' \
+  'When a check fails, tell the user: `The Tester reports this rule only after the check passes on <pr_base>.`' \
+  'Then offer three ways: a check that compares with the base, a limit at today'"'"'s value, or keeping the rule as it is. The user decides' \
+  'Either way, the questions of steps 3 and 6 are not asked. The question about rules of step 5 is asked' \
+  'On an existing `stagecrew.json`, first show the rules the file has, and propose only what they do not cover.' \
+  'For an existing file, show the additions before writing: the confirmed rules, appended after the rules the file has' \
+  'Every other value stays as it is, and existing rules are neither changed nor removed.' \
+  'When the user confirms nothing, the question about rules writes nothing; adding `test_layers` by step 2 is unaffected.' \
+  'When this step records a user interface, or an existing `stagecrew.json` has `visual`, also propose two rules, worded with the repository'"'"'s own paths and stack' \
+  'Styling: one file holds the design tokens (colours, radii, spacing, type), and no other file sets a literal value for them.' \
+  'Components: one catalogue file lists every shared component with its purpose and variants; a new shared component comes with its entry, and the UI library is imported only inside the components folder.' \
+  'a rule of a linter the repository already runs, else a short script in the repository, or `"check": "none"` with its reason.' \
+  'An existing `stagecrew.json` without `visual` gets neither rule.' \
+  'Whether two components duplicate each other stays with the Critic.'; do
   [[ $flat == *"$sentence"* ]] || fail "init-agents SKILL.md lacks: $sentence"
 done
 
